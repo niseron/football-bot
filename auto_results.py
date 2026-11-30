@@ -34,6 +34,7 @@ from excel_tracker import (
     settlement_pnl_mismatch,
     update_row_result,
 )
+import feed_status
 from feed_names import match_names, normalise_team, report_nameless
 
 load_env()
@@ -228,6 +229,7 @@ def _pending_reason(
     away_name: str = "",
     extended_markets: bool = False,
     match_stats: dict | None = None,
+    aggregate_known: bool = True,
 ) -> str:
     """
     Why evaluate_pick() could not settle this pick, in one human sentence.
@@ -273,6 +275,11 @@ def _pending_reason(
             return ("went past 90 minutes in a two-legged tie and the aggregate "
                     "could not be reconciled with the final score, so the "
                     "90-minute margin could not be derived")
+        if not aggregate_known:
+            return ("went past 90 minutes, and since 30 Nov 2026 the feed publishes "
+                    "no aggregate, so a single match cannot be told from the second "
+                    "leg of a two-legged tie and the 90-minute margin is not "
+                    "derivable — check the tie format and settle manually")
         return ("went past 90 minutes — the API publishes no period scores, so "
                 "the 90-minute outcome cannot be derived")
     if home_name and away_name and _is_match_winner_bet(bet_type.lower()):
@@ -517,9 +524,16 @@ def _regulation_goal_difference(
     aggregate: str | None,
     *,
     two_legged: bool,
+    aggregate_known: bool = True,
 ) -> int | None:
     """
     Home-minus-away goal difference after 90 minutes, or None if not derivable.
+
+    `aggregate_known=False` (every feed match since 30 Nov 2026, see
+    feed_status.py): the feed no longer says whether a tie is two-legged, so
+    "no aggregate" no longer proves "single match". The single-match rule below
+    would then settle the second leg of a two-legged tie as a 90-minute draw, so
+    it returns None and the pick stays PENDING.
 
     The API publishes no period scores at all — checked exhaustively 1 Sep 2026:
     football-get-match-detail returns 792 bytes of metadata with no score,
@@ -553,6 +567,8 @@ def _regulation_goal_difference(
     Either gate failing returns None, and the caller leaves the pick PENDING.
     """
     if not two_legged:
+        if not aggregate_known:
+            return None
         # ET in a single match implies a level score after 90 minutes.
         return 0
 
@@ -1200,9 +1216,14 @@ def evaluate_pick(
     aggregate: str | None = None,
     extended_markets: bool = False,
     match_stats: dict | None = None,
+    aggregate_known: bool = True,
 ) -> str:
     """
     Return WIN, LOSS, VOID, or PENDING (unrecognised bet type / data missing).
+
+    `aggregate_known` is False for every feed match since 30 Nov 2026: the feed
+    stopped saying whether a tie is two-legged, so after extra time the margin
+    is not derived (see _regulation_goal_difference).
 
     `match_stats` (fetch_match_stats' shape) is what a corners / cards / shots
     on target pick settles on, and only under `extended_markets`.
@@ -1284,7 +1305,8 @@ def evaluate_pick(
     # from the aggregate for a two-legged tie, None when it cannot be trusted.
     reg_gd = (
         _regulation_goal_difference(
-            home_score, away_score, aggregate, two_legged=two_legged
+            home_score, away_score, aggregate, two_legged=two_legged,
+            aggregate_known=aggregate_known,
         )
         if past_90 else None
     )
@@ -1597,8 +1619,14 @@ def run_auto_results(
             stats["no_match"] += 1
             continue
 
-        if not api_match["status"].get("finished"):
-            log.info("'%s' — match not finished yet", match)
+        # Through feed_status: since 30 Nov 2026 `status` is a bare string
+        # ("Ended", "After ET", "Postponed", ...) and this line's `.get` killed
+        # every poll. An unreadable status reads as not finished, so the row
+        # waits rather than settling on a guess. Postponed is never finished.
+        status = feed_status.match_status(api_match, "settlement")
+        if not status.get("finished"):
+            log.info("'%s' — match not finished yet (%s)", match,
+                     status.get("text") or ("unreadable status" if status.get("unknown") else "feed"))
             stats["not_finished"] += 1
             continue
 
@@ -1609,14 +1637,16 @@ def run_auto_results(
 
         # Knockout finishes: the API's status.reason says how the match ended
         # (FT / AET / Pen) while the score always includes extra time.
-        status     = api_match.get("status") or {}
         penalties  = _finished_on_penalties(status)
         extra_time = extra_time_played(status)
 
         # A two-legged tie carries an aggregate score, and that aggregate is
         # what pins the 90-minute margin — see _regulation_goal_difference().
+        # Since 30 Nov 2026 the feed carries none at all (aggregate_known
+        # False), so no aggregate no longer means a single match.
         aggregate  = status.get("aggregatedStr")
         two_legged = bool(aggregate)
+        aggregate_known = bool(status.get("aggregate_known", True))
 
         # Stats markets (Opus shadow only): the feed's stats are live during the
         # match, so 'finished' alone does not make them final. Wait until
@@ -1647,7 +1677,8 @@ def run_auto_results(
                                extra_time=extra_time, penalties=penalties,
                                two_legged=two_legged, aggregate=aggregate,
                                extended_markets=extended_markets,
-                               match_stats=match_stats)
+                               match_stats=match_stats,
+                               aggregate_known=aggregate_known)
 
         if result == "PENDING":
             log.warning("Could not evaluate bet_type='%s' pick='%s'", bet_type, pick)
@@ -1683,7 +1714,9 @@ def run_auto_results(
                 status_note = ("(after penalties)" if penalties
                                else "(after extra time)" if extra_time else "")
                 if two_legged:
-                    status_note += f" two-legged, agg {status['aggregatedStr']}"
+                    status_note += f" two-legged, agg {aggregate}"
+                elif extra_time and not aggregate_known:
+                    status_note += " tie format unknown (feed carries no aggregate)"
                 stats["pending_alerts"].append({
                     "stage":       stage,
                     "sheet_row":   sheet_row,
@@ -1703,8 +1736,10 @@ def run_auto_results(
                         scope_ft=_pick_scope(pick) == "ft",
                         extended_markets=extended_markets,
                         match_stats=match_stats,
+                        aggregate_known=aggregate_known,
                         margin_known=_regulation_goal_difference(
-                            home_score, away_score, aggregate, two_legged=two_legged
+                            home_score, away_score, aggregate, two_legged=two_legged,
+                            aggregate_known=aggregate_known,
                         ) is not None,
                     ),
                 })

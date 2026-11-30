@@ -138,7 +138,8 @@ def _match_figures(match: dict, counters: dict) -> dict | None:
         return _match_cache[mid]
     from auto_results import extra_time_played, fetch_match_stats
 
-    status = match.get("status") or {}
+    import feed_status   # `status` is a bare string since 30 Nov 2026
+    status = feed_status.match_status(match, "opus-stats")
     et = extra_time_played(status)
     if not _stats_final(status, et):
         return None
@@ -155,8 +156,8 @@ def _match_figures(match: dict, counters: dict) -> dict | None:
 # ── Per-team averages ────────────────────────────────────────────────────────
 
 def _usable(match: dict) -> bool:
-    status = match.get("status") or {}
-    return bool(status.get("finished")) and not status.get("cancelled") and not status.get("awarded")
+    import feed_status   # `status` is a bare string since 30 Nov 2026
+    return feed_status.is_finished(match, "opus-stats")
 
 
 def _recent_matches(team_ids: set[int], today: date) -> dict[int, list[dict]]:

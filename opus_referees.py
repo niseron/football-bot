@@ -252,8 +252,9 @@ def _competition_for_parent(parent) -> str:
 
 
 def _usable(m: dict) -> bool:
-    s = m.get("status") or {}
-    return bool(s.get("finished")) and not s.get("cancelled") and not s.get("awarded")
+    # feed_status: `status` is a bare string since 30 Nov 2026.
+    import feed_status
+    return feed_status.is_finished(m, "opus-referees")
 
 
 def _window(history: bool, today: date) -> tuple[date, date]:

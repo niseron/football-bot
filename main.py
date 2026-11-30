@@ -25,6 +25,7 @@ from excel_tracker import (
 )
 from card_generator import generate_picks_card, generate_picks_card_ig
 from discord_bot import DISCORD_CHANNELS, build_pick_embed, send_to_discord
+import feed_status
 from feed_names import match_names, named_matches, team_name
 
 load_env()
@@ -398,12 +399,10 @@ claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 # ── API helpers ───────────────────────────────────────────────────────────────
 
 def _is_upcoming(match: dict) -> bool:
-    s = match.get("status", {})
-    return (
-        not s.get("finished", False)
-        and not s.get("started", False)
-        and not s.get("cancelled", False)
-    )
+    # Through feed_status: on 30 Nov 2026 `status` became a bare string and
+    # `s.get("finished")` here killed the whole 12:00 slate. An unreadable
+    # status is "not upcoming" for that one match, logged once.
+    return feed_status.is_upcoming(match, "partition_fixtures")
 
 
 def fetch_upcoming_matches() -> list[dict]:
@@ -434,12 +433,12 @@ def build_fixture_summary(match: dict) -> dict:
     names = match_names(match)
     if names is None:
         raise ValueError(f"match {match.get('id')} has no team name")
-    status = match.get("status", {})
+    status = feed_status.match_status(match, "build_fixture_summary")
     return {
         "match_id":    match["id"],
         "home":        names[0],
         "away":        names[1],
-        "kickoff_utc": status.get("utcTime", match.get("time", "")),
+        "kickoff_utc": status.get("utcTime") or match.get("time", ""),
         "home_id":     match["home"].get("id"),
         "away_id":     match["away"].get("id"),
     }
@@ -818,7 +817,7 @@ def _build_form_index(team_ids: set[int], today: date) -> dict[int, list[dict]]:
             break
         days_used = back
         for m in _fetch_day_matches(today - timedelta(days=back)):
-            if not (m.get("status") or {}).get("finished"):
+            if not feed_status.match_status(m, "form").get("finished"):
                 continue
             for side in ("home", "away"):
                 tid = (m.get(side) or {}).get("id")
@@ -850,10 +849,55 @@ def _summarize_h2h_match(match: dict) -> dict:
         return {
             "date":  (status.get("utcTime") or "")[:10],
             "match": f"{match['home']['name']} vs {match['away']['name']}",
-            "score": (status.get("scoreStr") or "").replace(" ", ""),
+            "score": _h2h_score(status) or "",
         }
     except Exception:
         return {}
+
+
+def _h2h_score(status) -> str | None:
+    """
+    'h-a' from an H2H row's status.scoreStr, else None. Two shapes, both live:
+    the string "2 - 1" (until 30 Nov 2026) and the list [2, 1] (since). A
+    negative or missing side means the meeting has not been played.
+    """
+    if not isinstance(status, dict):
+        return None
+    raw = status.get("scoreStr")
+    if isinstance(raw, str):
+        parts = [p.strip() for p in raw.split("-")]
+    elif isinstance(raw, (list, tuple)):
+        parts = list(raw)
+    else:
+        return None
+    try:
+        h, a = (int(p) for p in parts)
+    except (TypeError, ValueError):
+        return None
+    return f"{h}-{a}" if h >= 0 and a >= 0 else None
+
+
+def _h2h_played(match: dict) -> bool:
+    """
+    Was this H2H meeting played? The old payload said so in status.finished.
+    Since 30 Nov 2026 that key is gone and the top-level `finished` reads false
+    on every row, meetings from 2022 included. So a meeting counts as played
+    when it carries a real score and its kickoff is in the past.
+    """
+    status = match.get("status") if isinstance(match, dict) else None
+    if not isinstance(status, dict):
+        return False
+    if status.get("finished"):
+        return True
+    if _h2h_score(status) is None:
+        return False
+    try:
+        ko = datetime.fromisoformat((status.get("utcTime") or "").replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if ko.tzinfo is None:
+        ko = ko.replace(tzinfo=timezone.utc)
+    return ko < datetime.now(timezone.utc)
 
 
 def _fetch_h2h(match_id: int, home_name: str, away_name: str) -> dict:
@@ -885,7 +929,7 @@ def _fetch_h2h(match_id: int, home_name: str, away_name: str) -> dict:
 
     # The list carries future fixtures too (a 2027 league meeting showed up in
     # testing), so filter to played matches before taking the most recent five.
-    finished = [m for m in lineup.get("matches", []) if (m.get("status") or {}).get("finished")]
+    finished = [m for m in lineup.get("matches", []) if _h2h_played(m)]
     finished.sort(key=lambda m: (m.get("status") or {}).get("utcTime") or "", reverse=True)
     parsed: dict = {"meetings": [_summarize_h2h_match(m) for m in finished[:FORM_MATCHES]]}
 

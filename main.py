@@ -70,12 +70,21 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)
 # exactly that case: pinned here as 900433 since the initial commit, matching
 # nothing on any date checked, and producing zero picks in the bot's entire
 # history (0 rows in the Sheet's Picks tab, verified 8 Aug 2026).
+#
+# 30 Nov 2026: the feed moved to a NEW leagueId namespace, overnight with the
+# string `status` (see feed_status.py). The old ids now name other leagues:
+# 42 (our Champions League parent) is "Israel, Premier League" and 73 (Europa
+# League) is "Portugal, Liga Portugal". Kept, they would have published Israeli
+# and Portuguese league picks as UEFA picks. The new ids below were each read
+# off football-get-match-detail's leagueName on 30 Nov 2026 and resolve to
+# themselves: 7 'England, Premier League', 25 'Germany, Bundesliga',
+# 11 'Spain, LaLiga', 17 'Italy, Serie A', 35 'France, Ligue 1'.
 LEAGUES = {
-    "Premier League": 47,
-    "Bundesliga": 54,
-    "La Liga": 87,
-    "Serie A": 55,
-    "Ligue 1": 53,
+    "Premier League": 7,
+    "Bundesliga": 25,
+    "La Liga": 11,
+    "Serie A": 17,
+    "Ligue 1": 35,
 }
 
 # 2026 FIFA World Cup — group-stage leagueIds confirmed via live API scan Jun 11-28.
@@ -150,13 +159,19 @@ PARENT_RESOLVED_IDS: dict[str, set[int]] = {
     "Jupiler Pro League": {
         40,      # Belgian Pro League (fotmob "First Division A")
     },
+    # 30 Nov 2026 namespace: 572 'Europe, UEFA Champions League' and 573
+    # 'Europe, UEFA Europa League', each its own parent. The old 42 / 73 were
+    # REMOVED, because they are Israel's and Portugal's top flights now. Every
+    # other id in this table predates the change and is unverified in the new
+    # namespace, so discovery also checks the league NAME before accepting any
+    # of them (COMPETITION_NAME_MARKERS).
     "Champions League": {
-        42,      # Champions League — league phase + knockout rounds
-        10611,   # Champions League Qualification
+        572,     # UEFA Champions League (new namespace, 30 Nov 2026)
+        10611,   # Champions League Qualification (old namespace, name-gated)
     },
     "Europa League": {
-        73,      # Europa League — league phase + knockout rounds
-        10613,   # Europa League Qualification
+        573,     # UEFA Europa League (new namespace, 30 Nov 2026)
+        10613,   # Europa League Qualification (old namespace, name-gated)
     },
     "Conference League": {
         10216,   # Conference League — league phase + knockout rounds
@@ -181,8 +196,8 @@ PARENT_RESOLVED_IDS: dict[str, set[int]] = {
 # failure mode — it costs one discovery sweep and is then replaced.
 FEED_LEAGUE_IDS: dict[str, set[int]] = {
     "Jupiler Pro League": {937988},  # Belgian Pro League 2026-27
-    "Champions League": {937348},    # Champions League Qualification 2026-27
-    "Europa League": {937349},       # Europa League Qualification 2026-27
+    "Champions League": {572},       # new namespace, verified 30 Nov 2026
+    "Europa League": {573},          # new namespace, verified 30 Nov 2026
     "Conference League": {937351},   # Conference League Qualification 2026-27
     # Nations League 2026-27 — one feed id PER GROUP, not per competition, so
     # the seed is fourteen ids rather than one. All fourteen were read off the
@@ -485,6 +500,9 @@ def _resolve_parent_league(match: dict) -> int | None:
     The by-date fixtures feed carries only the season/stage-specific leagueId
     and no competition name, so the match-detail endpoint is the only way to
     tell (say) Conference League qualifying from Europa League qualifying.
+
+    The detail's leagueName is recorded too (`_league_name_cache`), so discovery
+    can refuse a parent id that collides across the 30 Nov 2026 namespace change.
     """
     try:
         resp = requests.get(
@@ -494,10 +512,40 @@ def _resolve_parent_league(match: dict) -> int | None:
             timeout=10,
         )
         resp.raise_for_status()
-        return resp.json().get("response", {}).get("detail", {}).get("parentLeagueId")
+        detail = resp.json().get("response", {}).get("detail", {}) or {}
+        name = detail.get("leagueName")
+        if isinstance(name, str) and match.get("leagueId") is not None:
+            _league_name_cache[match["leagueId"]] = name
+        return detail.get("parentLeagueId")
     except Exception as exc:
         log.debug("parent-league lookup failed for match %s: %s", match.get("id"), exc)
         return None
+
+
+# leagueId -> the match-detail leagueName seen for it (filled by _resolve_parent_league).
+_league_name_cache: dict[int, str] = {}
+
+# What a discovered league's NAME must say before its id joins a parent-resolved
+# competition. Added 30 Nov 2026: the feed changed leagueId namespace, and a
+# bare parent-id match took 'Israel, Premier League' (new id 42) as the
+# Champions League and 'Portugal, Liga Portugal' (73) as the Europa League in
+# the recovery dry run. Each entry: (any of these must appear, none of these may).
+COMPETITION_NAME_MARKERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "Jupiler Pro League": (("belgi",), ("women", "challenger", "u21", "u23", "reserve", "cup")),
+    "Champions League":   (("uefa champions league",), ("women", "youth")),
+    "Europa League":      (("uefa europa league",), ("women", "conference")),
+    "Conference League":  (("conference league",), ("women", "concacaf")),
+    "Nations League":     (("uefa nations league",), ("women",)),
+}
+
+
+def _league_name_matches(competition: str, league_name: str) -> bool:
+    markers = COMPETITION_NAME_MARKERS.get(competition)
+    if markers is None:
+        return True
+    need, refuse = markers
+    folded = league_name.lower()
+    return any(n in folded for n in need) and not any(r in folded for r in refuse)
 
 
 def _roster_team_ids(parent_id: int) -> set[int]:
@@ -646,6 +694,12 @@ def _discover_feed_ids(
         _parent_league_cache[lid] = parent
         for competition, parent_ids in PARENT_RESOLVED_IDS.items():
             if parent in parent_ids:
+                name = _league_name_cache.get(lid)
+                if name is not None and not _league_name_matches(competition, name):
+                    log.warning(
+                        "Discovery REFUSED leagueId %s as %s: parent %s matches, but "
+                        "match-detail names the league %r", lid, competition, parent, name)
+                    break
                 found.setdefault(competition, set()).add(lid)
                 log.info(
                     "Discovered %s leagueId %s (parent %s, %d matches)",

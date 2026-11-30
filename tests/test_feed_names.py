@@ -72,7 +72,7 @@ def _upcoming(mid: int, league_id: int, home: dict, away: dict) -> dict:
     }
 
 
-def _nameless(mid: int, league_id: int = 47, finished: bool = False) -> dict:
+def _nameless(mid: int, league_id: int = 7, finished: bool = False) -> dict:
     """A match whose sides carry an id and a score but no name field at all."""
     m = _upcoming(mid, league_id, {"id": mid * 10, "score": 0}, {"id": mid * 10 + 1, "score": 0})
     m["status"]["finished"] = m["status"]["started"] = finished
@@ -124,9 +124,9 @@ class PicksRunOnTheNewShape(unittest.TestCase):
 
     def test_one_nameless_match_is_skipped_not_fatal(self):
         feed = [
-            _upcoming(1, 47, {"id": 10, "name": "Arsenal"}, {"id": 11, "name": "Chelsea"}),
-            _nameless(2, 47),
-            _upcoming(3, 47, {"id": 30, "longName": "Liverpool"}, {"id": 31, "name": "Everton"}),
+            _upcoming(1, 7, {"id": 10, "name": "Arsenal"}, {"id": 11, "name": "Chelsea"}),
+            _nameless(2, 7),
+            _upcoming(3, 7, {"id": 30, "longName": "Liverpool"}, {"id": 31, "name": "Everton"}),
         ]
         with mock.patch.object(M, "_discover_feed_ids", return_value={}), \
              self.assertLogs("feed_names", level="WARNING") as logs:

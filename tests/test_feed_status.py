@@ -157,10 +157,10 @@ class PicksRunOnTheStringStatus(unittest.TestCase):
         feed = []
         for i, base in enumerate((ENDED, AFTER_ET, IN_PLAY, SCHEDULED, POSTPONED)):
             m = copy.deepcopy(base)
-            m["leagueId"] = 47
+            m["leagueId"] = 7
             feed.append(m)
-        feed.append(dict(_garbled(80001, None), leagueId=47))
-        feed.append(dict(_garbled(80002, 3.5), leagueId=47))
+        feed.append(dict(_garbled(80001, None), leagueId=7))
+        feed.append(dict(_garbled(80002, 3.5), leagueId=7))
         fs._reported.clear()
         with mock.patch.object(M, "_discover_feed_ids", return_value={}), \
              self.assertLogs("feed_status", level="WARNING") as logs:
@@ -268,6 +268,95 @@ class SettlementOnTheStringStatus(unittest.TestCase):
         self.assertEqual(writes, [])
         self.assertEqual(stats["not_finished"], 1)
 
+
+
+class TheNewLeagueIdNamespace(unittest.TestCase):
+    """
+    The same night the feed moved to a new leagueId namespace. The recovery dry
+    run bucketed Israel's top flight (new id 42, our old Champions League parent)
+    as the Champions League and Liga Portugal (73) as the Europa League. Ids and
+    names below are as football-get-match-detail reported them on 30 Nov 2026.
+    """
+
+    def setUp(self):
+        M._parent_league_cache.clear()
+        M._league_name_cache.clear()
+
+    def tearDown(self):
+        M._parent_league_cache.clear()
+        M._league_name_cache.clear()
+        for comp, ids in (("Champions League", {572}), ("Europa League", {573})):
+            M.FEED_LEAGUE_IDS[comp] = set(ids)
+
+    def test_the_domestic_ids_are_the_new_ones(self):
+        self.assertEqual(M.LEAGUES, {"Premier League": 7, "Bundesliga": 25, "La Liga": 11,
+                                     "Serie A": 17, "Ligue 1": 35})
+
+    def test_old_uefa_parents_are_gone(self):
+        self.assertNotIn(42, M.PARENT_RESOLVED_IDS["Champions League"])
+        self.assertNotIn(73, M.PARENT_RESOLVED_IDS["Europa League"])
+        self.assertIn(572, M.FEED_LEAGUE_IDS["Champions League"])
+        self.assertIn(573, M.FEED_LEAGUE_IDS["Europa League"])
+
+    def test_israeli_and_portuguese_league_matches_bucket_nowhere(self):
+        israel = copy.deepcopy(SCHEDULED)                        # leagueId 42
+        portugal = dict(copy.deepcopy(SCHEDULED), id=4751399, leagueId=73,
+                        home={"id": 9768, "score": -1, "name": "Benfica"},
+                        away={"id": 9773, "score": -1, "name": "Famalicao"})
+        details = {42: (42, "Israel, Premier League"), 73: (73, "Portugal, Liga Portugal")}
+
+        def resolve(match):
+            parent, name = details[match["leagueId"]]
+            M._league_name_cache[match["leagueId"]] = name
+            return parent
+
+        with mock.patch.object(M, "_resolve_parent_league", side_effect=resolve), \
+             mock.patch.object(M, "_roster_team_ids", return_value=set()), \
+             mock.patch.object(M.time, "sleep"):
+            buckets = M.partition_fixtures([israel, portugal])
+        self.assertEqual(buckets, {})
+
+    def test_a_parent_collision_is_refused_by_league_name(self):
+        # Negative control for the name gate: a parent id that IS in the table
+        # (10611, old-namespace UCL qualifying) but whose league is something else.
+        m = dict(copy.deepcopy(SCHEDULED), leagueId=5555)
+
+        def resolve(match):
+            M._league_name_cache[match["leagueId"]] = "Asia, AFC Champions League Two"
+            return 10611
+
+        with mock.patch.object(M, "_resolve_parent_league", side_effect=resolve), \
+             mock.patch.object(M, "_roster_team_ids", return_value=set()), \
+             mock.patch.object(M.time, "sleep"), \
+             self.assertLogs(M.log, level="WARNING") as logs:
+            found = M._discover_feed_ids([m], set(), ["Champions League"])
+        self.assertEqual(found, {})
+        self.assertTrue(any("REFUSED" in line for line in logs.output), logs.output)
+
+    def test_a_correctly_named_league_is_still_discovered(self):
+        m = dict(copy.deepcopy(SCHEDULED), leagueId=5556)
+
+        def resolve(match):
+            M._league_name_cache[match["leagueId"]] = "Europe, UEFA Champions League Qualification"
+            return 10611
+
+        with mock.patch.object(M, "_resolve_parent_league", side_effect=resolve), \
+             mock.patch.object(M, "_roster_team_ids", return_value=set()), \
+             mock.patch.object(M.time, "sleep"):
+            found = M._discover_feed_ids([m], set(), ["Champions League"])
+        self.assertEqual(found, {"Champions League": {5556}})
+
+    def test_new_namespace_serie_a_and_ucl_bucket_directly(self):
+        milan = dict(copy.deepcopy(SCHEDULED), id=1, leagueId=17,
+                     home={"id": 1, "score": -1, "name": "Cagliari"},
+                     away={"id": 2, "score": -1, "name": "AC Milan"})
+        ucl = dict(copy.deepcopy(SCHEDULED), id=2, leagueId=572,
+                   home={"id": 3, "score": -1, "name": "Club Brugge"},
+                   away={"id": 4, "score": -1, "name": "Liverpool"})
+        with mock.patch.object(M, "_discover_feed_ids", return_value={}):
+            buckets = M.partition_fixtures([milan, ucl])
+        self.assertEqual([f["away"] for f in buckets["Serie A"]], ["AC Milan"])
+        self.assertEqual([f["home"] for f in buckets["Champions League"]], ["Club Brugge"])
 
 if __name__ == "__main__":
     unittest.main()

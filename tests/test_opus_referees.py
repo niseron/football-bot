@@ -159,7 +159,7 @@ class UpdateTable(unittest.TestCase):
 
     def test_history_stores_only_the_six_domestic_leagues(self):
         R._league_competition[555] = "Champions League"
-        feed = {date(2026, 9, 18): [_m(1, 47, 10, 11, "2026-09-18"), _m(2, 555, 12, 13, "2026-09-18")]}
+        feed = {date(2026, 9, 18): [_m(1, 7, 10, 11, "2026-09-18"), _m(2, 555, 12, 13, "2026-09-18")]}
         figs = {i: {"cards": [1, 2]} for i in (1, 2)}
         c = self._run(feed, {1: TURPIN, 2: TURPIN}, figs, history=True)
         self.assertEqual(c["matches"], 1)
@@ -168,7 +168,7 @@ class UpdateTable(unittest.TestCase):
         self.assertIn("20260918", R._scanned_days)
 
     def test_history_window_ends_where_the_season_starts(self):
-        feed = {date(2026, 9, 20): [_m(1, 47, 10, 11)]}
+        feed = {date(2026, 9, 20): [_m(1, 7, 10, 11)]}
         c = self._run(feed, {1: TURPIN}, {1: {"cards": [1, 1]}}, history=True)
         self.assertNotIn(1, R._rows)                  # 20 Sep is current season
         self.assertNotIn("20260920", R._scanned_days)
@@ -191,12 +191,12 @@ class UpdateTable(unittest.TestCase):
         self.assertEqual(R._rows[2]["Competition"], "Jupiler Pro League")
 
     def test_the_shadow_window_never_walks_history(self):
-        feed = {date(2026, 9, 18): [_m(1, 47, 10, 11, "2026-09-18")]}
+        feed = {date(2026, 9, 18): [_m(1, 7, 10, 11, "2026-09-18")]}
         self._run(feed, {1: TURPIN}, {1: {"cards": [1, 1]}})
         self.assertNotIn(1, R._rows)
 
     def test_a_guard_stop_saves_what_it_has_and_leaves_the_day_open(self):
-        feed = {date(2026, 9, 20): [_m(1, 47, 10, 11), _m(2, 47, 12, 13)]}
+        feed = {date(2026, 9, 20): [_m(1, 7, 10, 11), _m(2, 7, 12, 13)]}
         figs = {i: {"cards": [1, 1]} for i in (1, 2)}
         c = self._run(feed, {1: TURPIN, 2: TURPIN}, figs, guard=_CountdownGuard(2))
         self.assertEqual(c["stopped"], "quota floor: test")
@@ -205,7 +205,7 @@ class UpdateTable(unittest.TestCase):
         self.assertNotIn("20260920", R._scanned_days)                   # retried next night
 
     def test_a_closed_guard_fetches_nothing(self):
-        feed = {date(2026, 9, 20): [_m(1, 47, 10, 11)]}
+        feed = {date(2026, 9, 20): [_m(1, 7, 10, 11)]}
         with mock.patch("main._fetch_day_matches", side_effect=lambda d: feed.get(d, [])) as f:
             c = R.update_table(today=date(2026, 9, 21), guard=_CountdownGuard(0))
         f.assert_not_called()
@@ -234,7 +234,7 @@ class UpdateTable(unittest.TestCase):
 
 
     def test_tracked_match_is_stored_with_ninety_minute_cards(self):
-        feed = {date(2026, 9, 20): [_m(1, 47, 10, 11), _m(2, 999999, 50, 51)]}
+        feed = {date(2026, 9, 20): [_m(1, 7, 10, 11), _m(2, 999999, 50, 51)]}
         c = self._run(feed, {1: TURPIN}, {1: {"corners": [1, 1], "cards": [2, 3], "shots_on_target": [1, 1]}})
         self.assertEqual(c["matches"], 1)
         row = R._rows[1]
@@ -244,13 +244,13 @@ class UpdateTable(unittest.TestCase):
         self.assertIn("20260920", R._scanned_days)
 
     def test_a_failed_fetch_leaves_the_day_open(self):
-        feed = {date(2026, 9, 20): [_m(1, 47, 10, 11)]}
+        feed = {date(2026, 9, 20): [_m(1, 7, 10, 11)]}
         self._run(feed, {1: None}, {})
         self.assertNotIn(1, R._rows)
         self.assertNotIn("20260920", R._scanned_days)
 
     def test_incomplete_stats_are_stored_without_cards(self):
-        feed = {date(2026, 9, 20): [_m(1, 47, 10, 11)]}
+        feed = {date(2026, 9, 20): [_m(1, 7, 10, 11)]}
         self._run(feed, {1: TURPIN}, {1: {"incomplete": "no corners"}})
         self.assertEqual(R._rows[1]["Cards Total"], "")
         self.assertEqual(R._rows[1]["Note"], "no corners")
@@ -258,7 +258,7 @@ class UpdateTable(unittest.TestCase):
     def test_a_rotated_uefa_id_sharing_a_team_is_resolved_and_tracked(self):
         R._rows[9] = {"Home ID": "10", "Away ID": "12", "Referee": "", "Country": "", "Cards Total": ""}
         feed = {date(2026, 9, 20): [_m(3, 777777, 10, 60)]}
-        self._run(feed, {3: TURPIN}, {3: {"cards": [1, 1]}}, parent=42)
+        self._run(feed, {3: TURPIN}, {3: {"cards": [1, 1]}}, parent=572)
         self.assertEqual(R._rows[3]["Competition"], "Champions League")
         self.assertEqual(R._league_competition[777777], "Champions League")
 

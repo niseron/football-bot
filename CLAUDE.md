@@ -584,6 +584,43 @@ settlement poll for ~21 h and the whole 4 Nov slate, and nothing alerted.
   `progress["delivering"]` it must not, because some picks may already be out.
 - Pinned by `tests/test_feed_names.py`, built on the verbatim new feed shape.
 
+## Feed status and league ids: `feed_status.py` and the 30 Nov 2026 namespace
+
+By 01:06 UTC on 30 Nov 2026 the by-date feed changed again, and in two ways.
+Every football settlement poll and the 12:00 slate died on `AttributeError: 'str'
+object has no attribute 'get'`. Postmortem: PROJECT_SUMMARY.md, "Feed status became a
+string and league ids moved".
+
+- **`status` is a STRING now** (`Ended`, `After ET`, `After Penalties`, `Scheduled`,
+  `1st Half`, `Halftime`, `2nd Half`, `Postponed`), next to a numeric `statusId` and
+  `timeTS` (epoch ms). Read it ONLY through `feed_status.match_status(match)`, which
+  returns the old dict for either shape (`utcTime` from `timeTS`, `reason`/`halfs`
+  from the string). Never `match["status"].get(...)`. An unreadable status makes
+  that ONE match not-upcoming / not-finished, logged once per match id.
+- **`statusId` 4 is not "finished".** `Postponed` carries it with a 0-0 score. Only
+  the explicit finished strings count. Do not "simplify" this to the id.
+- **The aggregate is gone** (`aggregatedStr`, `halfs`, `reason`, and no other
+  endpoint has it: `match-score` fails, and `match-detail` says finished=true for
+  unplayed games). After extra time, a single match can no longer be told from a
+  second leg, so `aggregate_known=False` turns off the "single match, so the
+  margin is 0" rule. Margin markets on an ET/penalties finish stay PENDING with a
+  reason that says so. Never restore the single-match assumption without a real
+  tie-format source: it would settle a second leg as a 90-minute draw.
+- **leagueIds are a new namespace.** Premier League 7, LaLiga 11, Serie A 17,
+  Bundesliga 25, Ligue 1 35, UEFA Champions League 572, UEFA Europa League 573,
+  each read off `match-detail` `leagueName` on 30 Nov. The old 42 is now Israel's
+  Premier League and 73 is Liga Portugal. Kept, they bucketed Israeli and
+  Portuguese league matches as UCL/UEL picks (caught in the recovery dry run,
+  nothing published). **Conference League, Jupiler Pro League and Nations League
+  ids in the new namespace are UNKNOWN.** Their old parents stay in the table but
+  are name-gated (`COMPETITION_NAME_MARKERS`): discovery accepts a parent-id match
+  only when `match-detail`'s `leagueName` names the competition. Verify a new id
+  by its `leagueName` before adding it. A bare id is never proof.
+- **The by-date feed returns only ~52 matches a date** (paging params are
+  ignored), so a tracked fixture can be absent. On 30 Nov it matched the Odds API
+  exactly, but form windows are thinner than before.
+- Pinned by `tests/test_feed_status.py` (verbatim 30 Nov matches).
+
 ## Settlement regression tests (8 Sep 2026)
 
 `tests/test_settlement.py` pins `evaluate_pick` (a plain Match Winner pick in

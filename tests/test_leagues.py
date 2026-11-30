@@ -94,7 +94,7 @@ class PartitionFromTheSeed(unittest.TestCase):
         feed = [
             _match(1, 920744, "Netherlands", "Germany"),
             _match(2, 920754, "Andorra", "Malta"),
-            _match(3, 47, "Arsenal", "Chelsea"),
+            _match(3, 7, "Arsenal", "Chelsea"),
         ]
         with mock.patch.object(M, "_discover_feed_ids") as discover:
             discover.return_value = {}

@@ -592,7 +592,8 @@ object has no attribute 'get'`. Postmortem: PROJECT_SUMMARY.md, "Feed status bec
 string and league ids moved".
 
 - **`status` is a STRING now** (`Ended`, `After ET`, `After Penalties`, `Scheduled`,
-  `1st Half`, `Halftime`, `2nd Half`, `Postponed`), next to a numeric `statusId` and
+  `1st Half`, `Halftime`, `2nd Half`, `Postponed`, and `Just Ended` for ~30 min after
+  the whistle, which is NOT finished because it does not say FT vs AET vs pens), next to a numeric `statusId` and
   `timeTS` (epoch ms). Read it ONLY through `feed_status.match_status(match)`, which
   returns the old dict for either shape (`utcTime` from `timeTS`, `reason`/`halfs`
   from the string). Never `match["status"].get(...)`. An unreadable status makes

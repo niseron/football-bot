@@ -62,7 +62,13 @@ _FINISHED = {
 }
 _UPCOMING = {"scheduled", "not started"}
 _IN_PLAY = {"1st half", "halftime", "half time", "half-time", "2nd half", "extra time",
-            "1st extra time", "2nd extra time", "penalties", "break", "live"}
+            "1st extra time", "2nd extra time", "penalties", "break", "live",
+            # Seen 30 Nov 2026 (statusId 4) for ~30 min after the final whistle,
+            # before 'Ended' / 'After ET' / 'After Penalties'. Deliberately NOT
+            # finished: it does not say how the match ended, and reading an
+            # extra-time finish as 'Ended' would settle a 120' score as a 90' one.
+            # The row waits one poll for the final string instead.
+            "just ended"}
 # Will not be played as scheduled. Never upcoming, never finished: a bet on one
 # stays PENDING for manual handling, exactly as the old `cancelled` flag did.
 _CALLED_OFF = {"postponed", "cancelled", "canceled", "abandoned", "suspended",

@@ -103,6 +103,16 @@ class ReadingTheStatus(unittest.TestCase):
         for m in (ENDED, AFTER_ET, IN_PLAY, POSTPONED):
             self.assertFalse(fs.is_upcoming(m), m["status"])
 
+    def test_just_ended_waits_for_the_final_string_without_a_warning(self):
+        # Live 30 Nov 2026, 19:58 UTC: Lecce vs Atalanta read 'Just Ended'
+        # (statusId 4) before it read 'Ended'. It does not say FT vs AET vs pens.
+        m = dict(copy.deepcopy(ENDED), status="Just Ended")
+        st = fs.known_status(m)
+        self.assertIsNotNone(st)
+        self.assertFalse(st["finished"])
+        self.assertTrue(st["started"])
+        self.assertFalse(fs.is_upcoming(m))
+
     def test_postponed_is_never_finished_despite_status_id_4(self):
         self.assertEqual(POSTPONED["statusId"], ENDED["statusId"])
         st = fs.match_status(POSTPONED)

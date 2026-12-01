@@ -328,12 +328,12 @@ class TheNewLeagueIdNamespace(unittest.TestCase):
 
     def test_a_parent_collision_is_refused_by_league_name(self):
         # Negative control for the name gate: a parent id that IS in the table
-        # (10611, old-namespace UCL qualifying) but whose league is something else.
+        # (572, the UCL) but whose league is something else.
         m = dict(copy.deepcopy(SCHEDULED), leagueId=5555)
 
         def resolve(match):
             M._league_name_cache[match["leagueId"]] = "Asia, AFC Champions League Two"
-            return 10611
+            return 572
 
         with mock.patch.object(M, "_resolve_parent_league", side_effect=resolve), \
              mock.patch.object(M, "_roster_team_ids", return_value=set()), \
@@ -343,7 +343,11 @@ class TheNewLeagueIdNamespace(unittest.TestCase):
         self.assertEqual(found, {})
         self.assertTrue(any("REFUSED" in line for line in logs.output), logs.output)
 
-    def test_a_correctly_named_league_is_still_discovered(self):
+    def test_a_correctly_named_league_is_discovered_whatever_its_parent(self):
+        # 1 Dec 2026: discovery also accepts by NAME. After the namespace change
+        # no new id resolved to an old parent (7685 Conference, 7016 Nations
+        # League), so parent-only matching left both dark. 10611 is an
+        # old-namespace parent that is no longer in the table.
         m = dict(copy.deepcopy(SCHEDULED), leagueId=5556)
 
         def resolve(match):

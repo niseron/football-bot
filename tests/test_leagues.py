@@ -52,21 +52,22 @@ class Registration(unittest.TestCase):
     """Nations League sits on the parent-resolution path, not in LEAGUES."""
 
     def test_not_pinned_as_a_stable_single_id_league(self):
-        # Every feed id resolves to a tier parent rather than to itself
-        # (920743 -> 9806, checked live 22 Sep 2026), which is exactly the
-        # test that sent Jupiler out of LEAGUES.
+        # Kept on the parent-resolution path so discovery can still find a new
+        # id for it (by parent or, since 1 Dec 2026, by league name).
         self.assertNotIn(NL, M.LEAGUES)
         self.assertIn(NL, M.PARENT_RESOLVED_IDS)
 
-    def test_all_four_tier_parents_are_tracked(self):
-        # One parent per tier and no competition id above them, so missing one
-        # silently drops a whole tier of the competition.
-        self.assertEqual(M.PARENT_RESOLVED_IDS[NL], {9806, 9807, 9808, 9809})
+    def test_the_new_namespace_parent_is_tracked(self):
+        # Until 30 Nov 2026 there were four tier parents (9806-9809) and fourteen
+        # group ids. In the new namespace every tier and group is ONE id, 7016
+        # ('Europe, UEFA Nations League - League A - Group 1' on match-detail),
+        # which resolves to itself: 52 of 52 matches of 12-17 Nov sit under it.
+        self.assertEqual(M.PARENT_RESOLVED_IDS[NL], {7016})
 
-    def test_every_group_id_is_seeded(self):
-        # 14 groups: A1-A4, B1-B4, C1-C4, D1-D2.
-        self.assertEqual(len(M.FEED_LEAGUE_IDS[NL]), 14)
-        self.assertEqual(M.FEED_LEAGUE_IDS[NL], set(range(920741, 920755)))
+    def test_the_new_namespace_id_is_seeded(self):
+        self.assertEqual(M.FEED_LEAGUE_IDS[NL], {7016})
+        # No old group id may survive: an old number can name another league now.
+        self.assertFalse(M.FEED_LEAGUE_IDS[NL] & set(range(920741, 920755)))
 
     def test_routed_to_discord_and_priced_by_the_odds_api(self):
         self.assertEqual(M.DISCORD_LEAGUE_CHANNEL_KEYS[NL], "nations-league")
@@ -92,8 +93,8 @@ class PartitionFromTheSeed(unittest.TestCase):
 
     def test_seeded_ids_bucket_directly(self):
         feed = [
-            _match(1, 920744, "Netherlands", "Germany"),
-            _match(2, 920754, "Andorra", "Malta"),
+            _match(1, 7016, "Netherlands", "Germany"),
+            _match(2, 7016, "Andorra", "Malta"),
             _match(3, 7, "Arsenal", "Chelsea"),
         ]
         with mock.patch.object(M, "_discover_feed_ids") as discover:
@@ -112,7 +113,7 @@ class PartitionFromTheSeed(unittest.TestCase):
         for ids in M.FEED_LEAGUE_IDS.values():
             club_ids |= ids
         self.assertFalse(
-            M._is_wc_match(_match(1, 920744, "Netherlands", "Germany"), club_ids))
+            M._is_wc_match(_match(1, 7016, "Netherlands", "Germany"), club_ids))
 
 
 class DiscoveryRanking(unittest.TestCase):
@@ -146,7 +147,7 @@ class DiscoveryRanking(unittest.TestCase):
 
     def _sweep(self, feed, nl_id, missing):
         def resolve(match):
-            return 9806 if match["leagueId"] == nl_id else 12345
+            return 7016 if match["leagueId"] == nl_id else 12345   # new-namespace parent
         with mock.patch.object(M, "_resolve_parent_league", side_effect=resolve):
             return M._discover_feed_ids(feed, set(), missing)
 

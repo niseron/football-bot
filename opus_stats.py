@@ -143,7 +143,10 @@ def _match_figures(match: dict, counters: dict) -> dict | None:
     et = extra_time_played(status)
     if not _stats_final(status, et):
         return None
-    raw = fetch_match_stats(mid, halves=et, dismissals=True)
+    # Team ids: the flat stats payload (since 30 Nov 2026) names sides only by them.
+    raw = fetch_match_stats(mid, halves=et, dismissals=True,
+                            home_id=(match.get("home") or {}).get("id"),
+                            away_id=(match.get("away") or {}).get("id"))
     counters["fetched"] += 1
     if raw.get("full") is None or (et and (raw.get("h1") is None or raw.get("h2") is None)):
         counters["failed"] += 1

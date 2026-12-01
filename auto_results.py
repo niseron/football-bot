@@ -35,6 +35,7 @@ from excel_tracker import (
     update_row_result,
 )
 import feed_status
+import odds_fixtures
 from feed_names import match_names, normalise_team, report_nameless
 
 load_env()
@@ -486,6 +487,37 @@ def _find_api_match(
         )
         return None
     return best
+
+
+def _odds_api_result(p: dict, home_q: str, away_q: str) -> dict | None:
+    """
+    The row's fixture from The Odds API's final scores, for a row the feed does
+    not have. Only for LEAGUE competitions (odds_fixtures.FALLBACK_COMPETITIONS),
+    where the final score is the 90-minute score. Only once the result can exist
+    (odds_fixtures.scores_due), because the call is billed (2 credits).
+
+    Added 1 Dec 2026: since 30 Nov the feed carries no Belgian league match at
+    all, so a Jupiler row, which is made from an Odds API fixture
+    (main.fixture_pool), could never be found here. It would have logged 'not
+    found in API yet' every 30 minutes until it aged out of LOOKBACK_DAYS,
+    without an alert. The correct orientation only: in a league the reversed
+    pairing is a different real fixture.
+    """
+    league = p.get("league") or ""
+    if league not in odds_fixtures.FALLBACK_COMPETITIONS:
+        return None
+    if not odds_fixtures.scores_due(p.get("kickoff_utc"), p["date"]):
+        return None
+    try:
+        pool = odds_fixtures.score_matches(league)
+    except Exception as exc:
+        log.warning("Odds API scores for %s failed (non-fatal): %s", league, type(exc).__name__)
+        return None
+    m = _find_api_match(pool, home_q, away_q)
+    if m is not None:
+        log.info("'%s' — not in the football feed; read from The Odds API scores (%s %s-%s)",
+                 p.get("match"), m["status"], m["home"]["score"], m["away"]["score"])
+    return m
 
 
 # ── Bet-type evaluation ───────────────────────────────────────────────────────
@@ -1009,10 +1041,43 @@ def stat_market_kind(bet_type: str, pick: str, home_name: str = "",
     return kinds[0] if len(kinds) == 1 else None
 
 
-def _parse_stats(payload: dict | None) -> dict[str, list[int]]:
-    """The four settlement keys as [home, away] ints; a key that is absent or unreadable is left out."""
+# The stats payload since the 30 Nov 2026 provider change: a FLAT list, one item
+# per stat per team, e.g. {"id": 8, "name": "Corners", "competitorId": 29,
+# "value": "1"}, where competitorId is the feed's team id. Checked 1 Dec 2026
+# against ESPN box scores on 12 matches in six competitions: corners, yellow
+# cards, red cards and shots on target agreed on all 48 figures.
+_FLAT_STAT_NAMES = {"corners": "corners", "yellow cards": "yellow_cards",
+                    "red cards": "red_cards", "shots on target": "ShotsOnTarget"}
+
+
+def _as_int(value) -> int | None:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _parse_stats(payload: dict | None, home_id=None, away_id=None) -> dict[str, list[int]]:
+    """
+    The four settlement keys as [home, away] ints; a key that is absent or
+    unreadable is left out. Reads both payload shapes. The pre-30-Nov grouped one
+    ({"stats": [{"key": ..., "stats": [h, a]}]}) needs nothing else. The flat one
+    names each team by competitorId, so it needs the match's home and away team
+    ids. Without them nothing can be assigned to a side, and the result is {}
+    (the pick stays PENDING) rather than a guess.
+    """
     out: dict[str, list[int]] = {}
-    for grp in (((payload or {}).get("response") or {}).get("stats") or []):
+    items = (((payload or {}).get("response") or {}).get("stats") or [])
+    flat: dict[str, dict[int, int]] = {}
+    for grp in items:
+        if not isinstance(grp, dict):
+            continue
+        if "competitorId" in grp:
+            key = _FLAT_STAT_NAMES.get(" ".join(str(grp.get("name") or "").lower().split()))
+            team, value = _as_int(grp.get("competitorId")), _as_int(grp.get("value"))
+            if key and team is not None and value is not None:
+                flat.setdefault(key, {}).setdefault(team, value)
+            continue
         for s in grp.get("stats") or []:
             key = s.get("key")
             if key not in _STAT_KEYS or key in out:
@@ -1021,6 +1086,13 @@ def _parse_stats(payload: dict | None) -> dict[str, list[int]]:
                 out[key] = [int(s["stats"][0]), int(s["stats"][1])]
             except (KeyError, TypeError, ValueError, IndexError):
                 continue
+    h, a = _as_int(home_id), _as_int(away_id)
+    if flat and (h is None or a is None):
+        log.warning("stats: flat stats payload but no home/away team id — not read")
+        return out
+    for key, by_team in flat.items():
+        if key not in out and h in by_team and a in by_team:
+            out[key] = [by_team[h], by_team[a]]
     return out
 
 
@@ -1097,7 +1169,8 @@ def extra_time_played(status: dict) -> bool:
     return bool(halfs.get("firstExtraHalfStarted"))
 
 
-def fetch_match_stats(match_id: int, *, halves: bool, dismissals: bool) -> dict:
+def fetch_match_stats(match_id: int, *, halves: bool, dismissals: bool,
+                      home_id=None, away_id=None) -> dict:
     """
     What a stats pick settles on: {'full', 'h1', 'h2', 'second_yellows'}.
 
@@ -1106,22 +1179,33 @@ def fetch_match_stats(match_id: int, *, halves: bool, dismissals: bool) -> dict:
     from the two lineup endpoints only for a cards pick whose match had a red
     card — otherwise it is [0, 0] without a call. Any of them is None when the
     feed could not be read. 1-5 RapidAPI calls per settled stats pick.
+
+    `home_id`/`away_id` (the feed match's team ids) are required to read the
+    flat stats payload the feed has served since 30 Nov 2026 (_parse_stats).
+    Since then the half-stats endpoints answer "failed", so an extra-time match
+    has no 90-minute figure. The lineups are a different structure with no
+    'starters' list, so a match with a red card has no second-yellow count.
+    Both come back None, and the stats pick stays PENDING.
     """
     full_raw = _rapid_get("football-get-match-event-all-stats", {"eventid": match_id})
-    out: dict = {"full": _parse_stats(full_raw) if full_raw is not None else None,
+    out: dict = {"full": _parse_stats(full_raw, home_id, away_id) if full_raw is not None else None,
                  "h1": None, "h2": None, "second_yellows": [0, 0]}
     if halves:
         h1 = _rapid_get("football-get-match-firstHalf-stats", {"eventid": match_id})
         h2 = _rapid_get("football-get-match-secondhalf-stats", {"eventid": match_id})
-        out["h1"] = _parse_stats(h1) if h1 is not None else None
-        out["h2"] = _parse_stats(h2) if h2 is not None else None
+        out["h1"] = _parse_stats(h1, home_id, away_id) if h1 is not None else None
+        out["h2"] = _parse_stats(h2, home_id, away_id) if h2 is not None else None
     reds = (out["full"] or {}).get("red_cards")
     if dismissals and (reds is None or sum(reds) > 0):
         counts = []
         for side in ("home", "away"):
             raw = _rapid_get(f"football-get-{side}team-lineup", {"eventid": match_id})
             lineup = ((raw or {}).get("response") or {}).get("lineup")
-            if not lineup:
+            # Since 30 Nov 2026 'lineup' is a LIST of insight blocks, and
+            # lineup.get("starters") raised AttributeError ('list' object has no
+            # attribute 'get'). That killed the Opus stat averages and the
+            # nightly referee batch. Unreadable means unknown, never zero.
+            if not isinstance(lineup, dict) or not lineup:
                 counts = None
                 break
             players = (lineup.get("starters") or []) + (lineup.get("subs") or [])
@@ -1615,6 +1699,9 @@ def run_auto_results(
                 )
 
         if api_match is None:
+            api_match = _odds_api_result(p, home_q, away_q)
+
+        if api_match is None:
             log.info("'%s' — not found in API yet", match)
             stats["no_match"] += 1
             continue
@@ -1655,6 +1742,10 @@ def run_auto_results(
         match_stats = None
         stat_kind = (stat_market_kind(bet_type, pick, home_name, away_name)
                      if extended_markets else None)
+        if stat_kind and api_match.get("source") == odds_fixtures.SOURCE:
+            # An Odds API result has a score and nothing else: no feed id, so no
+            # stats. match_stats stays None and the stats pick stays PENDING.
+            stat_kind = None
         if stat_kind:
             wait = STATS_SETTLE_AFTER_KICKOFF_MIN + (STATS_SETTLE_EXTRA_TIME_MIN if extra_time else 0)
             try:
@@ -1670,7 +1761,9 @@ def run_auto_results(
             cache_key = (api_match["id"], stat_kind == "cards")
             if cache_key not in stats_cache:
                 stats_cache[cache_key] = fetch_match_stats(
-                    api_match["id"], halves=extra_time, dismissals=stat_kind == "cards")
+                    api_match["id"], halves=extra_time, dismissals=stat_kind == "cards",
+                    home_id=(api_match.get("home") or {}).get("id"),
+                    away_id=(api_match.get("away") or {}).get("id"))
             match_stats = stats_cache[cache_key]
 
         result = evaluate_pick(bet_type, pick, home_name, away_name, home_score, away_score,

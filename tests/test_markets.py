@@ -516,7 +516,10 @@ class StatsSettlementLoop(unittest.TestCase):
         stats, writes, fetch = self._run("test-stats-ready",
                                          ar.STATS_SETTLE_AFTER_KICKOFF_MIN + 10,
                                          extended_markets=True)
-        fetch.assert_called_once_with(5802945, halves=False, dismissals=False)
+        # The team ids ride along since 1 Dec 2026: the flat stats payload names
+        # each side by competitorId only (auto_results._parse_stats).
+        fetch.assert_called_once_with(5802945, halves=False, dismissals=False,
+                                      home_id=58029451, away_id=58029452)
         self.assertEqual(writes, [(11, "WIN", ar.pnl_for_result("WIN", 1.9))])
 
     def test_production_never_fetches_stats(self):
@@ -528,8 +531,15 @@ class StatsSettlementLoop(unittest.TestCase):
 
     def test_shadow_prompt_states_the_card_counting_rule(self):
         import opus_shadow as O
-        self.assertIn("second yellow counts 2", O._OPUS_EXTENDED_MARKETS_PROMPT)
+        # The rule is kept for when cards return (OPUS_STAT_MARKETS). Since
+        # 1 Dec 2026 cards are off, so the live prompt must forbid them instead.
+        self.assertIn("second yellow counts 2", O._STAT_MARKET_LINES["cards"])
         self.assertIn("Total Corners", O._OPUS_EXTENDED_MARKETS_PROMPT)
+        if "cards" in O.OPUS_STAT_MARKETS:
+            self.assertIn("second yellow counts 2", O._OPUS_EXTENDED_MARKETS_PROMPT)
+        else:
+            self.assertNotIn("Total Cards", O._OPUS_EXTENDED_MARKETS_PROMPT)
+            self.assertIn("Never recommend cards markets", O._OPUS_EXTENDED_MARKETS_PROMPT)
 
 
 class QuotaHeadersNeverBreakSettlement(unittest.TestCase):

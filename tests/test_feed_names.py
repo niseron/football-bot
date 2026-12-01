@@ -165,7 +165,7 @@ class PicksRunOnTheNewShape(unittest.TestCase):
             feed.append(_upcoming(mid, nl_id, {"id": mid * 10, "name": home},
                                   {"id": mid * 10 + 1, "name": away}))
             mid += 1
-        resolve = lambda m: 9806 if m["leagueId"] == nl_id else 12345
+        resolve = lambda m: 7016 if m["leagueId"] == nl_id else 12345   # 7016: new namespace
         with mock.patch.object(M, "_resolve_parent_league", side_effect=resolve), \
              mock.patch.object(M, "_roster_team_ids", return_value=set()), \
              mock.patch.object(M.time, "sleep"):

@@ -11,7 +11,7 @@ log = logging.getLogger(__name__)
 
 from main import (
     fetch_upcoming_matches,
-    partition_fixtures,
+    fixture_pool,
     enrich_with_context,
     enrich_picks_with_real_odds,
     analyse_with_claude,
@@ -48,7 +48,7 @@ async def run():
     all_matches = fetch_upcoming_matches()
     log.info("Fetched %d total matches (next 48 hours)", len(all_matches))
 
-    fixtures_by_league = partition_fixtures(all_matches)
+    fixtures_by_league = fixture_pool(all_matches)
     if not fixtures_by_league:
         log.info("No upcoming fixtures found — nothing to send")
         return

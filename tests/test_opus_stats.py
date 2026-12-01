@@ -164,7 +164,10 @@ class ShadowOnly(unittest.TestCase):
                   "bet_type": "Total Corners", "pick": "Over 9.5 Corners", "odds": 1.8},
                  {"match": "Arsenal vs Leeds United", "league": "Premier League",
                   "bet_type": "Draw No Bet", "pick": "Arsenal", "odds": 1.4}]
-        out, _kw, _fx = self._run(None, picks)
+        # Both sides need a real average, or the stats pick is dropped (1 Dec 2026).
+        ctx = {5: {"home_stats_last10": {"matches_averaged": 9},
+                   "away_stats_last10": {"matches_averaged": 8}}}
+        out, _kw, _fx = self._run(ctx, picks)
         self.assertIn("Estimated odds", out[0]["market_tag"])
         self.assertEqual(out[0]["pick_tier"], "Extended")
         self.assertEqual(out[1]["market_tag"], OS.OPUS_MARKET_TAG)

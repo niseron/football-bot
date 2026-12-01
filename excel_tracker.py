@@ -917,6 +917,11 @@ def get_pending_picks_rows(lookback_days: int = 7) -> list[dict]:
     cutoff = date.today() - timedelta(days=lookback_days)
     header = rows[0] if rows else []
     tier_idx = _col(header, "Pick Tier")
+    league_idx, kickoff_idx = _col(header, "League"), _col(header, "Kickoff UTC")
+
+    def _text(row: list, idx: int | None) -> str:
+        return (row[idx] or "").strip() if idx is not None and len(row) > idx else ""
+
     pending = []
 
     for i, row in enumerate(rows[1:], start=2):  # row 1 = header; Sheets rows are 1-based
@@ -948,6 +953,11 @@ def get_pending_picks_rows(lookback_days: int = 7) -> list[dict]:
             # tier-blind — both tiers must settle — so the routing decision is
             # made downstream, never here. Blank means Core (_row_tier).
             "pick_tier":   _row_tier(row, tier_idx),
+            # Read by the Odds API result fallback (1 Dec 2026): it applies only
+            # to league competitions the feed does not carry, and is only called
+            # once the match can be over (auto_results._odds_api_result).
+            "league":      _text(row, league_idx),
+            "kickoff_utc": _text(row, kickoff_idx),
         })
     return pending
 

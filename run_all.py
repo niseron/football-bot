@@ -182,8 +182,13 @@ async def referee_backfill_job() -> None:
     both windows are scanned, and nothing while the shadow is off.
     """
     try:
-        from opus_shadow import opus_enabled
+        from opus_shadow import OPUS_REFEREE_CARDS, opus_enabled
         if not opus_enabled():
+            return
+        if not OPUS_REFEREE_CARDS:
+            # Off since 1 Dec 2026: match-referee answers "failed" for every match
+            # since the 30 Nov feed change (see opus_shadow.OPUS_REFEREE_CARDS).
+            log.info("Referee table nightly batch skipped — OPUS_REFEREE_CARDS is off")
             return
         from opus_referees import nightly_backfill
         out = await asyncio.to_thread(nightly_backfill)

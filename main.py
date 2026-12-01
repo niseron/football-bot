@@ -153,63 +153,43 @@ WC_2026_PARTICIPANTS: set[str] = {
 # 937988, while the 900433 pinned in LEAGUES since the initial commit matched
 # nothing on any date checked.
 #
-# Parent ids confirmed against live fixtures via football-get-match-detail:
-# UEFA 4 Aug 2026, Belgium 8 Aug 2026 (937988 -> parent 40 "Belgian Pro League").
+# Parent ids, NEW namespace (30 Nov 2026), each verified on 1 Dec 2026 through
+# football-get-match-detail's leagueName against fixtures listed in the feed,
+# and against ESPN's per-league schedules (every match present):
+#   572  'Europe, UEFA Champions League'   24-25 Nov: 18 of 18; 8-9 Dec: 18 of 18
+#   573  'Europe, UEFA Europa League'      26 Nov: 18 of 18; 10 Dec: 18 of 18
+#   7685 'Europe, UEFA Conference League'  26 Nov: 18 of 18; 10 Dec: 18 of 18
+#   7016 'Europe, UEFA Nations League - League A - Group 1'. In the new namespace
+#        it is ONE id for every tier and group: 52 of 52 matches 12-17 Nov.
+# Each resolves to itself. Every old-namespace parent was removed: the old
+# numbers name other leagues now (42 = Israel, 73 = Portugal). The old
+# 10216/10615 (Conference) and 9806-9809 (Nations League) parents would have
+# kept both competitions dark, because 7685 and 7016 never resolve to them.
+#
+# Jupiler has NO entry. The feed carries no Belgian league match at all since the
+# change (none on any date 12 Nov-11 Dec, 0 of the 9 played 27-29 Nov), so its
+# new id cannot be read. Discovery still accepts it BY NAME should it return
+# (COMPETITION_NAME_MARKERS). Until then its fixtures come from the Odds API
+# (odds_fixtures.py, via fixture_pool()).
 PARENT_RESOLVED_IDS: dict[str, set[int]] = {
-    "Jupiler Pro League": {
-        40,      # Belgian Pro League (fotmob "First Division A")
-    },
-    # 30 Nov 2026 namespace: 572 'Europe, UEFA Champions League' and 573
-    # 'Europe, UEFA Europa League', each its own parent. The old 42 / 73 were
-    # REMOVED, because they are Israel's and Portugal's top flights now. Every
-    # other id in this table predates the change and is unverified in the new
-    # namespace, so discovery also checks the league NAME before accepting any
-    # of them (COMPETITION_NAME_MARKERS).
-    "Champions League": {
-        572,     # UEFA Champions League (new namespace, 30 Nov 2026)
-        10611,   # Champions League Qualification (old namespace, name-gated)
-    },
-    "Europa League": {
-        573,     # UEFA Europa League (new namespace, 30 Nov 2026)
-        10613,   # Europa League Qualification (old namespace, name-gated)
-    },
-    "Conference League": {
-        10216,   # Conference League — league phase + knockout rounds
-        10615,   # Conference League Qualification
-    },
-    # The Nations League has FOUR stable parents, one per tier, and every group
-    # in a tier resolves to its tier's parent — there is no single competition
-    # id above them. Confirmed 22 Sep 2026 against live 2026-27 fixtures: all
-    # fourteen group ids resolve through football-get-match-detail to one of
-    # these, and none resolves to itself, so none of them belongs in LEAGUES.
-    "Nations League": {
-        9806,    # UEFA Nations League A
-        9807,    # UEFA Nations League B
-        9808,    # UEFA Nations League C
-        9809,    # UEFA Nations League D
-    },
+    "Jupiler Pro League": set(),
+    "Champions League": {572},
+    "Europa League": {573},
+    "Conference League": {7685},
+    "Nations League": {7016},
 }
 
-# Feed leagueIds already known, per competition. Seeded with the ids live on
-# 4 Aug 2026 (UEFA) and 8 Aug 2026 (Belgium) so the common case costs no lookups;
-# the resolver adds rotated ids as it discovers them. A stale seed is not a
-# failure mode — it costs one discovery sweep and is then replaced.
+# Feed leagueIds already known, per competition, so the common case costs no
+# lookups. The resolver adds new ids as it discovers them. Old-namespace seeds
+# (937988 Jupiler, 937351 Conference, 920741-920754 Nations League groups) were
+# removed on 1 Dec 2026: a stale number can name another league in the new
+# namespace and would bucket its matches with no lookup at all.
 FEED_LEAGUE_IDS: dict[str, set[int]] = {
-    "Jupiler Pro League": {937988},  # Belgian Pro League 2026-27
-    "Champions League": {572},       # new namespace, verified 30 Nov 2026
-    "Europa League": {573},          # new namespace, verified 30 Nov 2026
-    "Conference League": {937351},   # Conference League Qualification 2026-27
-    # Nations League 2026-27 — one feed id PER GROUP, not per competition, so
-    # the seed is fourteen ids rather than one. All fourteen were read off the
-    # live by-date feed and parent-resolved individually on 22 Sep 2026; the
-    # range is contiguous but was NOT assumed to be — 920748 and 920753 sit on
-    # matchdays the others skip and were resolved from their own fixtures.
-    "Nations League": {
-        920741, 920742, 920743, 920744,   # League A, groups 1-4 (parent 9806)
-        920745, 920746, 920747, 920748,   # League B, groups 1-4 (parent 9807)
-        920749, 920750, 920751, 920752,   # League C, groups 1-4 (parent 9808)
-        920753, 920754,                   # League D, groups 1-2 (parent 9809)
-    },
+    "Jupiler Pro League": set(),     # not carried by the feed since 30 Nov 2026
+    "Champions League": {572},
+    "Europa League": {573},
+    "Conference League": {7685},
+    "Nations League": {7016},        # every tier and group, new namespace
 }
 
 # Competitions identifiable by a stable club roster, mapped to the parent
@@ -530,11 +510,20 @@ _league_name_cache: dict[int, str] = {}
 # bare parent-id match took 'Israel, Premier League' (new id 42) as the
 # Champions League and 'Portugal, Liga Portugal' (73) as the Europa League in
 # the recovery dry run. Each entry: (any of these must appear, none of these may).
+#
+# Since 1 Dec 2026 a name match ALSO accepts a league whose parent id is not in
+# PARENT_RESOLVED_IDS (_discover_feed_ids). That is how a namespace change stops
+# darkening a competition: 7685 and 7016 never resolve to the old parents. So
+# the markers are full names as match-detail spells them ('Country, League'),
+# never a bare word. 'belgi' alone would have taken 'Belgium, First Division B'.
 COMPETITION_NAME_MARKERS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "Jupiler Pro League": (("belgi",), ("women", "challenger", "u21", "u23", "reserve", "cup")),
+    "Jupiler Pro League": (("belgium, pro league", "belgium, jupiler pro league",
+                            "belgium, first division a", "belgian pro league"),
+                           ("women", "u21", "u23", "reserve", "cup")),
     "Champions League":   (("uefa champions league",), ("women", "youth")),
     "Europa League":      (("uefa europa league",), ("women", "conference")),
-    "Conference League":  (("conference league",), ("women", "concacaf")),
+    "Conference League":  (("uefa conference league", "uefa europa conference league"),
+                           ("women",)),
     "Nations League":     (("uefa nations league",), ("women",)),
 }
 
@@ -692,18 +681,24 @@ def _discover_feed_ids(
         time.sleep(1)
         parent = _resolve_parent_league(matches[0])
         _parent_league_cache[lid] = parent
+        name = _league_name_cache.get(lid)
         for competition, parent_ids in PARENT_RESOLVED_IDS.items():
-            if parent in parent_ids:
-                name = _league_name_cache.get(lid)
-                if name is not None and not _league_name_matches(competition, name):
-                    log.warning(
-                        "Discovery REFUSED leagueId %s as %s: parent %s matches, but "
-                        "match-detail names the league %r", lid, competition, parent, name)
-                    break
+            by_parent = parent is not None and parent in parent_ids
+            # By name too (1 Dec 2026): after a namespace change no new id
+            # resolves to an old parent, so parent-only matching left the
+            # Conference and Nations Leagues dark from 30 Nov.
+            by_name = name is not None and _league_name_matches(competition, name)
+            if by_parent and name is not None and not by_name:
+                log.warning(
+                    "Discovery REFUSED leagueId %s as %s: parent %s matches, but "
+                    "match-detail names the league %r", lid, competition, parent, name)
+                break
+            if by_parent or by_name:
                 found.setdefault(competition, set()).add(lid)
                 log.info(
-                    "Discovered %s leagueId %s (parent %s, %d matches)",
-                    competition, lid, parent, len(matches),
+                    "Discovered %s leagueId %s (%s, %d matches)",
+                    competition, lid,
+                    f"parent {parent}" if by_parent else f"by name {name!r}", len(matches),
                 )
                 break
     return found
@@ -789,6 +784,62 @@ def partition_fixtures(all_matches: list[dict]) -> dict[str, list[dict]]:
             result[competition] = [build_fixture_summary(m) for m in matches]
 
     return result
+
+
+def _feed_horizon(all_matches: list[dict]) -> datetime:
+    """Latest kickoff the fetched date buckets cover (they run on a +05:00 day), else now + 48h."""
+    latest = None
+    for m in all_matches:
+        ko = feed_status.match_status(m, "horizon").get("utcTime") or ""
+        try:
+            dt = datetime.fromisoformat(ko.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if latest is None or dt > latest:
+            latest = dt
+    return latest or datetime.now(timezone.utc) + timedelta(hours=48)
+
+
+def fixture_pool(all_matches: list[dict]) -> dict[str, list[dict]]:
+    """
+    partition_fixtures(), plus fixtures from The Odds API for any LEAGUE
+    competition the feed carries none of in this window (odds_fixtures.py).
+
+    The fallback exists because the Jupiler Pro League vanished from the feed
+    entirely on 30 Nov 2026. The feed has no per-league route, and the /events
+    list is free. It only fills a competition with ZERO feed fixtures, so a feed
+    fixture and an Odds API copy of the same match can never both reach the
+    prompt (and be picked twice under two spellings). Its window ends where the
+    feed's own date buckets end, so tomorrow evening's games are picked
+    tomorrow, exactly like the feed's.
+
+    A fallback fixture has no form and no H2H (no feed team ids). Its Sheet row
+    settles from the Odds API's final score (auto_results). Network, unlike
+    partition_fixtures, so tests call partition_fixtures directly.
+    """
+    import odds_fixtures
+
+    pool = partition_fixtures(all_matches)
+    now = datetime.now(timezone.utc)
+    horizon = _feed_horizon(all_matches)
+    for competition in sorted(odds_fixtures.FALLBACK_COMPETITIONS):
+        if pool.get(competition):
+            continue
+        try:
+            fixtures = odds_fixtures.upcoming_fixtures(competition, now, horizon)
+        except Exception as exc:
+            log.warning("Odds API fixtures for %s failed (non-fatal): %s",
+                        competition, type(exc).__name__)
+            continue
+        if fixtures:
+            log.warning(
+                "%s: the feed carries none of its fixtures, so %d were taken from the "
+                "Odds API events list up to %s UTC (no form, no H2H): %s",
+                competition, len(fixtures), horizon.strftime("%d %b %H:%M"),
+                "; ".join(f"{f['kickoff_utc'][5:16]} {f['home']} vs {f['away']}"
+                          for f in fixtures))
+            pool[competition] = fixtures
+    return pool
 
 
 # ── Form & H2H enrichment ────────────────────────────────────────────────────
@@ -1988,7 +2039,8 @@ def _analyse_one_league(
     the write premium would be pure loss. usage_tracker prices both.
     """
     # Strip internal team/match IDs — not useful to Claude
-    _STRIP = {"home_id", "away_id"}
+    # fixture_source (odds_fixtures, 1 Dec 2026) is log metadata, never prompt input.
+    _STRIP = {"home_id", "away_id", "fixture_source"}
     clean = [{k: v for k, v in f.items() if k not in _STRIP} for f in fixtures]
     payload = json.dumps(clean, indent=2, default=str)
 
@@ -2535,7 +2587,7 @@ async def _run_daily_picks(progress: dict):
         _alert_picks_job_failure(exc, delivered=False)
         return
 
-    fixtures_by_league = partition_fixtures(all_matches)
+    fixtures_by_league = fixture_pool(all_matches)
 
     if not fixtures_by_league:
         log.info("No upcoming fixtures today across tracked competitions — skipping analysis")

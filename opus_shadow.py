@@ -133,14 +133,37 @@ per-match averages over its last 10 finished matches (all competitions, home and
 "_for" is the team's own figure, "_against" its opponents'. Cards count each yellow 1 and each red 1, a
 second-yellow dismissal 2 — the same rule as the cards market. "matches_averaged" says how many matches
 the average rests on. When the value is a sentence starting INSUFFICIENT DATA or UNAVAILABLE there is no
-reliable average for that team: do not invent one, and treat a corners, cards or shots-on-target pick
-involving that team with extra caution."""
+reliable average for that team: do not invent one, and do NOT recommend a corners or shots-on-target pick
+on that fixture — such a pick is discarded unread."""
+
+# Which stats markets Opus may pick (1 Dec 2026). The user's rule: no stats
+# market picked blind. After the 30 Nov 2026 provider change:
+#   * corners, shots on target: the stats endpoint answers in a new flat shape,
+#     read since 1 Dec by auto_results._parse_stats. It agreed with ESPN's box
+#     scores on all 48 figures of 12 matches, so the averages and settlement
+#     work again. Each pick is still dropped unless BOTH sides of its fixture
+#     carry an average (_stat_pick_refusal).
+#   * cards: OFF. match-referee answers "failed" for every match, so there is
+#     no referee input. The lineup payload changed structure, so second-yellow
+#     dismissals cannot be counted either. Every match with a red card is
+#     unreadable, which also biases a team's card average low.
+# Re-add "cards" only once a referee source and a second-yellow count both
+# work again.
+OPUS_STAT_MARKETS: tuple[str, ...] = ("corners", "shots_on_target")
 
 # Referee cards (opus_referees, 4 Oct 2026): the fixture's referee and his
 # 90-minute cards per match across the tracked competitions since July 2025
 # (2025-26: the six domestic leagues only, added 14 Oct 2026), or 'referee
 # unknown' (blank, under 5 matches, or a name collision). Shadow only.
-OPUS_REFEREE_CARDS = True
+#
+# OFF since 1 Dec 2026. Since the 30 Nov provider change, football-get-match-
+# referee answers {"status": "failed"} for every match, finished or upcoming,
+# and match-detail carries no referee. Left on, it spent one call per fixture
+# per run for nothing, and the nightly table batch (run_all.referee_backfill_job,
+# also gated on this) died on the lineup change. Its stored league-id map also
+# predates the namespace change, so the batch must not restart until that map
+# has been checked against the new ids.
+OPUS_REFEREE_CARDS = False
 
 _OPUS_REFEREE_PROMPT = """
 
@@ -149,6 +172,19 @@ REFEREE: every fixture carries "referee" — either his average total cards per 
 in every tracked competition, the 2025-26 season in the six domestic leagues only — with the number of
 matches it rests on, or the text "referee unknown". When it is unknown, make no assumption about the
 referee in either direction."""
+
+_STAT_MARKET_LINES = {
+    "corners": """- Corners: bet_type "Total Corners", pick "Over 9.5 Corners"; or one team's: bet_type "Team Corners",
+  pick "<Team> Over 4.5 Corners".""",
+    "cards": """- Cards: bet_type "Total Cards", pick "Over 3.5 Cards"; or one team's: bet_type "Team Cards",
+  pick "<Team> Under 1.5 Cards". Counting rule: every yellow card counts 1 and every red card counts 1;
+  a player sent off for a second yellow counts 2 (one yellow plus one red). No booking points.""",
+    "shots_on_target": """- Shots on target: bet_type "Total Shots on Target", pick "Over 8.5 Shots on Target"; or one team's:
+  bet_type "Team Shots on Target", pick "<Team> Over 4.5 Shots on Target".""",
+}
+_STAT_MARKET_NAMES = {"corners": "corners", "cards": "cards", "shots_on_target": "shots on target"}
+_stat_on = [k for k in _STAT_MARKET_LINES if k in OPUS_STAT_MARKETS]
+_stat_off = [_STAT_MARKET_NAMES[k] for k in _STAT_MARKET_LINES if k not in OPUS_STAT_MARKETS]
 
 _OPUS_EXTENDED_MARKETS_PROMPT = """
 
@@ -159,21 +195,44 @@ ADDITIONAL MARKETS — you may also recommend these, using EXACTLY these formats
 - Team total goals: bet_type "Team Total Goals", pick "<Team> Over 1.5 Goals" or "<Team> Under 0.5 Goals"
   — the goals of that one team only, half-goal lines only.
 - Win to nil: bet_type "Win to Nil", pick "<Team> to Win to Nil" — the team wins AND concedes nothing.
-- Corners: bet_type "Total Corners", pick "Over 9.5 Corners"; or one team's: bet_type "Team Corners",
-  pick "<Team> Over 4.5 Corners".
-- Cards: bet_type "Total Cards", pick "Over 3.5 Cards"; or one team's: bet_type "Team Cards",
-  pick "<Team> Under 1.5 Cards". Counting rule: every yellow card counts 1 and every red card counts 1;
-  a player sent off for a second yellow counts 2 (one yellow plus one red). No booking points.
-- Shots on target: bet_type "Total Shots on Target", pick "Over 8.5 Shots on Target"; or one team's:
-  bet_type "Team Shots on Target", pick "<Team> Over 4.5 Shots on Target".
-For corners, cards and shots on target no live market prices are provided, so estimate the odds the way
-you would for any market. Use half lines (x.5) only.
+""" + "\n".join(_STAT_MARKET_LINES[k] for k in _stat_on) + ("""
+For """ + " and ".join(_STAT_MARKET_NAMES[k] for k in _stat_on) + """ no live market prices are provided,
+so estimate the odds the way you would for any market. Use half lines (x.5) only. Recommend them only on a
+fixture where BOTH teams carry a stat average (see TEAM STAT AVERAGES)."""
+     if _stat_on else "") + """
 All of these settle on 90 minutes plus stoppage time only. On knockout fixtures you may append
 "(90 min)" to the pick, but NEVER "(Full-Time incl. ET/Pens)", and never put any other text in brackets.
-Never recommend total shots, fouls, offsides, booking points, half-time, handicap or "most corners/cards"
-markets, or any market not listed in this prompt — they cannot be settled.
+Never recommend """ + "".join(f"{n} markets, " for n in _stat_off) + """total shots, fouls, offsides,
+booking points, half-time, handicap or "most corners/cards" markets, or any market not listed in this
+prompt — they cannot be settled.
 
 Return ONLY the JSON block, no other text."""
+
+
+def _stat_pick_refusal(pick: dict, fixtures_by_match: dict[str, dict]) -> str | None:
+    """
+    Why a stats-market pick must be dropped, or None to keep it (non-stats
+    picks are always kept). The prompt asks the same, but a prompt is not a
+    gate: a stats pick survives only when its market is in OPUS_STAT_MARKETS
+    and BOTH sides of its fixture carry a real stat average, a dict and not an
+    INSUFFICIENT DATA / UNAVAILABLE sentence. That is the 'never blind' rule,
+    and it also covers Odds API fixtures (no team ids, so never an average).
+    """
+    from auto_results import classify_market, stat_market_kind
+
+    bt, pk = pick.get("bet_type") or "", pick.get("pick") or ""
+    if classify_market(bt, pk) != "stat":
+        return None
+    f = fixtures_by_match.get(pick.get("match") or "")
+    kind = stat_market_kind(bt, pk, *((f["home"], f["away"]) if f else ("", "")))
+    if kind not in OPUS_STAT_MARKETS:
+        return f"{_STAT_MARKET_NAMES.get(kind, 'this stats')} market is off (OPUS_STAT_MARKETS)"
+    if f is None:
+        return "fixture not found in the pool, so its stat averages cannot be checked"
+    for side in ("home", "away"):
+        if not isinstance(f.get(f"{side}_stats_last10"), dict):
+            return f"no {side} stat average for this fixture"
+    return None
 
 
 def opus_enabled() -> bool:
@@ -211,7 +270,7 @@ def analyse_with_opus(
     from excel_tracker import PICK_TIER_CORE, PICK_TIER_EXTENDED
     from usage_tracker import record_anthropic_usage
 
-    _STRIP = {"home_id", "away_id"}
+    _STRIP = {"home_id", "away_id", "fixture_source"}
     clean = {
         league: [{k: v for k, v in f.items() if k not in _STRIP} for f in fixtures]
         for league, fixtures in fixtures_by_league.items()
@@ -279,6 +338,20 @@ def analyse_with_opus(
         if key not in seen:
             seen.add(key)
             deduped.append(pick)
+
+    # No stats market picked blind (1 Dec 2026), enforced here and not only
+    # asked for in the prompt. Before the cap, so a dropped pick frees its slot.
+    by_match = {f"{f.get('home')} vs {f.get('away')}": f
+                for fixtures in clean.values() for f in fixtures}
+    kept: list[dict] = []
+    for pick in deduped:
+        why = _stat_pick_refusal(pick, by_match)
+        if why:
+            log.warning("opus_shadow: dropped '%s — %s': %s",
+                        pick.get("match"), pick.get("pick"), why)
+            continue
+        kept.append(pick)
+    deduped = kept
 
     if len(deduped) > OPUS_MAX_PICKS_PER_RUN:
         log.warning(
@@ -551,10 +624,10 @@ if __name__ == "__main__":
             _kickoff_lookup,
             enrich_with_context,
             fetch_upcoming_matches,
-            partition_fixtures,
+            fixture_pool,
         )
 
-        fx = partition_fixtures(fetch_upcoming_matches())
+        fx = fixture_pool(fetch_upcoming_matches())
         if not fx:
             print("No upcoming fixtures — nothing to analyse.")
             raise SystemExit(1)

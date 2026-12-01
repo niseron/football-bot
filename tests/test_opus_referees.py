@@ -181,7 +181,11 @@ class UpdateTable(unittest.TestCase):
                       "Referee": "", "Country": "", "Cards Total": ""}
         feed = {date(2026, 9, 18): [_m(1, 888, 10, 60, "2026-09-18"),    # a PL club's cup tie
                                     _m(2, 900433, 20, 61, "2026-09-18")]}  # last season's Jupiler id
-        with mock.patch("main._resolve_parent_league", return_value=40) as res, \
+        # 40 was Jupiler's parent in the pre-30-Nov-2026 namespace, which is the
+        # one this 2025-26 history was scanned in. Production no longer lists it
+        # (the feed carries no Belgian league since 30 Nov), so it is patched in.
+        with mock.patch.dict("main.PARENT_RESOLVED_IDS", {"Jupiler Pro League": {40}}), \
+                mock.patch("main._resolve_parent_league", return_value=40) as res, \
                 mock.patch("main._fetch_day_matches", side_effect=lambda d: feed.get(d, [])), \
                 mock.patch.object(R, "fetch_referee", return_value=TURPIN), \
                 mock.patch("opus_stats._match_figures", return_value={"cards": [2, 2]}), \

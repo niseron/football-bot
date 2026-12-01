@@ -252,6 +252,10 @@ def get_pending_opus_rows(lookback_days: int = 7) -> list[dict]:
 
     result_col = _col("Result")
     odds_col, market_col = _col("Odds"), _col("Market Odds")
+    league_col, kickoff_col = _col("League"), _col("Kickoff UTC")
+
+    def _text(row: list, idx: int | None) -> str:
+        return (row[idx] or "").strip() if idx is not None and len(row) > idx else ""
 
     cutoff = date.today() - timedelta(days=lookback_days)
     pending: list[dict] = []
@@ -279,6 +283,9 @@ def get_pending_opus_rows(lookback_days: int = 7) -> list[dict]:
             # every Opus settlement claim '(estimate)' even when it paid out at
             # the market price.
             "market_odds": market if market and market > 1.0 else None,
+            # For the Odds API result fallback (auto_results._odds_api_result).
+            "league":      _text(row, league_col),
+            "kickoff_utc": _text(row, kickoff_col),
         })
     return pending
 

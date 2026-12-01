@@ -609,18 +609,42 @@ string and league ids moved".
   tie-format source: it would settle a second leg as a 90-minute draw.
 - **leagueIds are a new namespace.** Premier League 7, LaLiga 11, Serie A 17,
   Bundesliga 25, Ligue 1 35, UEFA Champions League 572, UEFA Europa League 573,
-  each read off `match-detail` `leagueName` on 30 Nov. The old 42 is now Israel's
-  Premier League and 73 is Liga Portugal. Kept, they bucketed Israeli and
-  Portuguese league matches as UCL/UEL picks (caught in the recovery dry run,
-  nothing published). **Conference League, Jupiler Pro League and Nations League
-  ids in the new namespace are UNKNOWN.** Their old parents stay in the table but
-  are name-gated (`COMPETITION_NAME_MARKERS`): discovery accepts a parent-id match
-  only when `match-detail`'s `leagueName` names the competition. Verify a new id
-  by its `leagueName` before adding it. A bare id is never proof.
-- **The by-date feed returns only ~52 matches a date** (paging params are
-  ignored), so a tracked fixture can be absent. On 30 Nov it matched the Odds API
-  exactly, but form windows are thinner than before.
-- Pinned by `tests/test_feed_status.py` (verbatim 30 Nov matches).
+  UEFA Conference League 7685, UEFA Nations League 7016 (ONE id for every tier and
+  group). Each was read off `match-detail`'s `leagueName`, resolves to itself, and
+  was checked against ESPN's per-league schedules on 1 Dec 2026 (every match
+  present). The old 42 is now Israel's Premier League and 73 is Liga Portugal. Kept,
+  they bucketed Israeli and Portuguese league matches as UCL/UEL picks (caught in the
+  recovery dry run, nothing published). Every old-namespace number was removed from
+  `FEED_LEAGUE_IDS`/`PARENT_RESOLVED_IDS`. Discovery accepts an id by parent OR by
+  `leagueName` (`COMPETITION_NAME_MARKERS`, full 'Country, League' names). From
+  30 Nov to 1 Dec parent-only matching left the Conference and Nations Leagues dark.
+  Verify a new id by its `leagueName` before adding it. A bare id is never proof.
+- **The by-date feed is a fixed ~50-match subset of each date** (the same subset on
+  every call; paging, timezone and league params are all ignored). EVERY
+  league-scoped endpoint answers empty: `all-matches-by-league`, `league-detail`,
+  `list-all-team`, and `matches-by-date-and-league` (it returns the date list). So
+  there is no per-league route. Measured 1 Dec 2026 vs ESPN for 24-30 Nov: big five
+  + UCL/UEL/UECL 102 of 102 present, **Belgian Pro League 0 of 9**, and no Belgian
+  league match on any date 12 Nov-11 Dec. Jupiler therefore has no feed id at all.
+- **Odds API fixture fallback (`odds_fixtures.py`, 1 Dec 2026).** `main.fixture_pool()`
+  = `partition_fixtures()` plus, for a LEAGUE competition with ZERO feed fixtures in
+  the window (Jupiler, or any of the big five should it vanish), fixtures from the
+  Odds API `/events` list (free). It never adds to a competition the feed has, so one
+  match can never be picked twice under two spellings. These fixtures have no ids,
+  so no form, no H2H and no Opus stat averages, each logged at WARNING. A row the feed
+  cannot find settles from Odds API `/scores?daysFrom=3` (2 credits, only from
+  kickoff+115 min to 3 days, cached 25 min) via `auto_results._odds_api_result`.
+  It is for leagues only, because `/scores` has no ET/penalty flag. Never add a cup
+  or a UEFA competition to `FALLBACK_SPORT_KEYS`. Live callers use `fixture_pool()`.
+  Tests call `partition_fixtures()`, which stays offline.
+- **Stats/lineups/referee (Opus only).** `match-event-all-stats` is a flat list
+  (`name`, `competitorId` = the feed's team id, `value`). `_parse_stats` needs the
+  match's home/away ids (`fetch_match_stats(..., home_id=, away_id=)`). The half-stats
+  endpoints and `match-referee` answer "failed", and `lineup` is a list. The Opus gate:
+  cards OFF, `OPUS_REFEREE_CARDS = False` (the nightly referee batch is off with it),
+  and corners/SOT need a real average on both sides (`opus_shadow._stat_pick_refusal`).
+- Pinned by `tests/test_feed_status.py` (verbatim 30 Nov matches) and
+  `tests/test_odds_fixtures.py` (1 Dec: new ids, the fallback, flat stats, the Opus gate).
 
 ## Settlement regression tests (8 Sep 2026)
 

@@ -694,7 +694,10 @@ python -m unittest discover -s tests -t . -v
 The workspace hook `.claude/hooks/run_settlement_tests.py` runs it after every
 Edit/Write to a football-bot `.py` file and blocks with the failure output, so
 a change to the Match Winner branch or the matcher cannot break the most common
-bet type unnoticed. There is no CI and Railway never runs tests: keep the suite
+bet type unnoticed. Since 18 Dec 2026 that includes `tennis_*.py` (they were
+skipped while no tennis tests existed; `tests/test_tennis.py` covers them now),
+and the hook runs by the full interpreter path, because bare `python` here is the
+Microsoft Store stub, so before that date the hook never actually ran. There is no CI and Railway never runs tests: keep the suite
 green before pushing, and extend it whenever a settlement rule changes.
 
 ## Kelly Staking — shrunk, bucketed, capped (8 Sep 2026)

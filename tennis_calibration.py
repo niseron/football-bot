@@ -4,7 +4,7 @@ tennis_calibration.py — probability calibration engine for the TENNIS system.
 Same logic as the football calibration.py, but reads EXCLUSIVELY from a
 tennis picks tab via tennis_excel_tracker — by default 'Tennis Opus', the only tab
 new picks go to (17 Nov 2026 on). Pass --tab "Tennis Picks" for
-the Sonnet history (10 Jul - 17 Nov 2026). The two tabs are never merged. Its Brier score, edge report,
+the read-only Sonnet history (10 Jul - 16 Nov 2026). The two tabs are never merged. Its Brier score, edge report,
 CLV report, and 300-settled-pick meaningfulness threshold are all computed
 independently of the football system — the two datasets are never merged.
 

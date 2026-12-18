@@ -14,7 +14,7 @@ flipping that flag and restoring the scheduler job. ***
 Runs every 15 minutes (scheduled from run_all.py). Scans unsettled tennis
 picks for any whose match start is 5-65 minutes away, fetches current market
 odds from The Odds API across the active tennis tournament sport keys, and
-overwrites the 'Closing Odds' column in the 'Tennis Picks' tab — the last
+overwrites the 'Closing Odds' column in the 'Tennis Opus' tab — the last
 write before the start becomes the closing price. tennis_calibration.py's
 clv_report() consumes these values.
 

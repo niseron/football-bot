@@ -276,61 +276,37 @@ class PickRules(unittest.TestCase):
         self.assertIn("Do not derive it from the odds", P)
 
 
-class TennisModelSwitch(unittest.TestCase):
-    """17 Nov 2026: Opus 5.5 makes the tennis picks into its own 'Tennis Opus'
-    tab; TENNIS_MODEL=claude-sonnet-4-6 switches back to Sonnet and the
-    'Tennis Picks' tab with no code change."""
+class TennisSingleModel(unittest.TestCase):
+    """18 Dec 2026: Opus 5.5 is the ONLY tennis model. The Sonnet path and the
+    TENNIS_MODEL switch are gone; every pick goes to 'Tennis Opus' and the
+    legacy 'Tennis Picks' tab is read-only history."""
 
     FIXTURES = {"ATP": [_summary("Casper Ruud", "Joao Fonseca", 12, 30, 30001, 30002)]}
     TEXT = ('{"picks": [{"match": "Casper Ruud vs Joao Fonseca", "tour": "ATP", '
             '"bet_type": "Match Winner", "pick": "Casper Ruud Win", "odds": 1.6, '
             '"probability": 62, "confidence": "Medium", "reasoning": "x"}]}')
 
-    def _env(self, value):
-        import os
-        from unittest import mock
-        env = dict(os.environ)
-        env.pop("TENNIS_MODEL", None)
-        if value is not None:
-            env["TENNIS_MODEL"] = value
-        return mock.patch.dict(os.environ, env, clear=True)
-
-    def _message(self, stop="end_turn"):
+    def _message(self, stop="end_turn", model="claude-opus-5-5"):
         from types import SimpleNamespace as NS
         return NS(
-            model="claude-opus-5-5", stop_reason=stop,
+            model=model, stop_reason=stop,
             usage=NS(input_tokens=1, output_tokens=1),
             content=[NS(type="thinking", thinking=""), NS(type="text", text=self.TEXT)],
         )
 
-    def _call(self, model_env, stop="end_turn"):
+    def _call(self, stop="end_turn", served="claude-opus-5-5", env=None):
+        import os
         from unittest import mock
         import tennis_main as tm
-        with self._env(model_env), \
-             mock.patch.object(tm.claude.messages, "create", return_value=self._message(stop)) as create, \
+        with mock.patch.dict(os.environ, env or {}), \
+             mock.patch.object(tm.claude.messages, "create",
+                               return_value=self._message(stop, served)) as create, \
              mock.patch("usage_tracker.record_anthropic_usage"):
             picks = tm.analyse_tennis_with_claude(self.FIXTURES)
         return picks, create.call_args.kwargs
 
-    def test_default_is_opus_into_its_own_tab(self):
-        from tennis_excel_tracker import active_tennis_tab, tennis_model
-        with self._env(None):
-            self.assertEqual(tennis_model(), "claude-opus-5-5")
-            self.assertEqual(active_tennis_tab(), "Tennis Opus")
-
-    def test_one_setting_switches_back_to_sonnet(self):
-        from tennis_excel_tracker import active_tennis_tab, tennis_model
-        with self._env("claude-sonnet-4-6"):
-            self.assertEqual(tennis_model(), "claude-sonnet-4-6")
-            self.assertEqual(active_tennis_tab(), "Tennis Picks")
-
-    def test_unknown_model_falls_back_to_the_default(self):
-        from tennis_excel_tracker import tennis_model
-        with self._env("claude-something-else"):
-            self.assertEqual(tennis_model(), "claude-opus-5-5")
-
     def test_opus_call_shape(self):
-        picks, kw = self._call(None)
+        picks, kw = self._call()
         self.assertEqual(kw["model"], "claude-opus-5-5")
         self.assertEqual(kw["max_tokens"], 16000)
         self.assertEqual(kw["output_config"], {"effort": "high"})
@@ -340,27 +316,39 @@ class TennisModelSwitch(unittest.TestCase):
         # parsed from the first TEXT block, behind a thinking block
         self.assertEqual(picks[0]["pick"], "Casper Ruud Win")
 
-    def test_sonnet_call_keeps_its_old_shape(self):
-        _, kw = self._call("claude-sonnet-4-6")
-        self.assertEqual(kw["model"], "claude-sonnet-4-6")
-        self.assertEqual(kw["max_tokens"], 2048)
-        self.assertEqual(kw["extra_body"], {"temperature": 0})
+    def test_the_old_env_switch_changes_nothing(self):
+        _, kw = self._call(env={"TENNIS_MODEL": "claude-sonnet-4-6"})
+        self.assertEqual(kw["model"], "claude-opus-5-5")
+
+    def test_no_sonnet_path_left_in_the_tennis_code(self):
+        import pathlib
+        root = pathlib.Path(__file__).resolve().parent.parent
+        for name in ("tennis_main.py", "tennis_excel_tracker.py", "tennis_auto_results.py",
+                     "tennis_calibration.py", "tennis_update_result.py"):
+            src = (root / name).read_text(encoding="utf-8")
+            self.assertNotIn("claude-sonnet", src, name)
+            self.assertNotIn('environ.get("TENNIS_MODEL")', src, name)
+
+    def test_a_response_from_another_model_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            self._call(served="claude-sonnet-4-6")
 
     def test_refusal_fails_the_run(self):
         with self.assertRaises(RuntimeError):
-            self._call(None, stop="refusal")
+            self._call(stop="refusal")
 
     def test_opus_5_5_is_priced(self):
         from usage_tracker import ANTHROPIC_PRICING
         self.assertEqual(ANTHROPIC_PRICING["claude-opus-5-5"], (4.00, 20.00))
 
-    def test_settlement_covers_both_tabs(self):
-        from unittest import mock
-        import tennis_auto_results as tar
-        with mock.patch.object(tar, "get_pending_tennis_picks", return_value=[]) as pending:
-            tar.run_tennis_auto_results()
-        tabs = [c.kwargs.get("sheet_name") for c in pending.call_args_list]
-        self.assertEqual(sorted(tabs), ["Tennis Opus", "Tennis Picks"])
+    def test_new_picks_go_to_tennis_opus_and_never_the_legacy_tab(self):
+        import inspect
+        import tennis_excel_tracker as tet
+        default = inspect.signature(tet.log_tennis_pick).parameters["sheet_name"].default
+        self.assertEqual(default, "Tennis Opus")
+        with self.assertRaises(ValueError):
+            tet.log_tennis_pick("A vs B", "Match Winner", "A Win", 1.5, "High",
+                                sheet_name="Tennis Picks")
 
     def test_alert_text_never_names_the_model(self):
         from unittest import mock
@@ -372,6 +360,187 @@ class TennisModelSwitch(unittest.TestCase):
         text = send.call_args.kwargs["message"].lower()
         for word in ("claude", "opus", "anthropic", "sonnet"):
             self.assertNotIn(word, text)
+
+
+def _pending(row=547, match="Franco Roncadelli vs Alan Magadan", pick="Franco Roncadelli Win",
+             bet="Match Winner", day=(2026, 11, 13), ids="", start="", odds=1.62):
+    """A row as get_pending_tennis_picks returns it."""
+    from datetime import date
+    return {"sheet_row": row, "date": date(*day), "match": match, "bet_type": bet,
+            "pick": pick, "odds": odds, "odds_basis": "market", "start_utc": start,
+            "player_ids": ids}
+
+
+def _feed_match(day, p1, p2, result="6-3 6-4", rtype="completed", names=("A", "B")):
+    return {"date": f"{day}T10:00:00.000Z", "player1Id": p1, "player2Id": p2,
+            "player1": {"name": names[0]}, "player2": {"name": names[1]},
+            "result": result, "result_type": rtype}
+
+
+class StrandedPass(unittest.TestCase):
+    """18 Dec 2026: pending rows older than LOOKBACK_DAYS were never revisited —
+    4 legacy 'Tennis Picks' rows (13-16 Nov) and 3 'Tennis Opus' rows (22 Nov,
+    Billie Jean King Cup dead rubbers) sat PENDING for weeks. A daily pass now
+    settles each one on a CERTAIN answer only."""
+
+    def setUp(self):
+        import tennis_auto_results as tar
+        self.tar = tar
+        tar._last_stranded_pass = None
+        tar._past_matches_cache.clear()
+
+    def tearDown(self):
+        self.tar._last_stranded_pass = None
+
+    def _run(self, rows_by_tab, feeds, search=None):
+        """Run the checker with stranded rows per tab, feeds by (tour, id), and
+        search answers by name. Returns (stats, resolved, writes, pending mock)."""
+        from unittest import mock
+        tar = self.tar
+
+        def pending(lookback, sheet_name, stranded=False):
+            return list(rows_by_tab.get(sheet_name, [])) if stranded else []
+
+        writes = []
+
+        def write(row, result, pnl, sheet_name, note=None):
+            writes.append((sheet_name, row, result, pnl, note))
+            return True
+
+        def get(path, params=None):
+            if path == "/tennis/v2/search":
+                return (search or {}).get(params["search"])
+            pid = int(path.rsplit("/", 1)[1])
+            return {"data": feeds.get(pid, [])}
+
+        with mock.patch.object(tar, "get_pending_tennis_picks", side_effect=pending) as pend, \
+             mock.patch.object(tar, "update_tennis_row_result", side_effect=write), \
+             mock.patch.object(tar, "finalize_tennis_workbook"), \
+             mock.patch.object(tar, "_tennis_get", side_effect=get), \
+             mock.patch.object(tar.time, "sleep"):
+            stats, resolved = tar.run_tennis_auto_results()
+        return stats, resolved, writes, pend
+
+    def _search(self, *players):
+        return {name: {"data": [{"category": "player_atp",
+                                 "result": [{"id": pid, "name": name}]}]}
+                for name, pid in players}
+
+    def test_ids_from_search_then_settled_from_the_feed(self):
+        # Row 548: no stored ids; Moro Canas lost 6-7 4-6 on 13 Nov
+        row = _pending(548, "Alejandro Moro Canas vs Pedro Vives Marcos",
+                       "Alejandro Moro Canas Win")
+        feed = [_feed_match("2026-11-13", 50511, 60625, "7-6(5) 6-4",
+                            names=("Pedro Vives Marcos", "Alejandro Moro Canas"))]
+        _, resolved, writes, _ = self._run(
+            {"Tennis Picks": [row]}, {60625: feed, 50511: feed},
+            search=self._search(("Alejandro Moro Canas", 60625), ("Pedro Vives Marcos", 50511)))
+        self.assertEqual(writes[0][:4], ("Tennis Picks", 548, "LOSS", -1.0))
+        self.assertIn("player search", writes[0][4])
+        self.assertEqual(resolved[0]["tab"], "Tennis Picks")
+
+    def test_retirement_in_the_feed_settles_void(self):
+        row = _pending(559, "Eliakim Coulibaly vs Filippo Moroni", "Eliakim Coulibaly Win",
+                       ids="atp:79634|70323", day=(2026, 11, 15))
+        feed = [_feed_match("2026-11-15", 70323, 79634, "6-7(7) 5-2 ret.", "retired")]
+        _, _, writes, _ = self._run({"Tennis Picks": [row]}, {79634: feed, 70323: feed})
+        self.assertEqual(writes[0][2:4], ("VOID", 0.0))
+
+    def test_not_played_when_both_feeds_reach_back_past_the_day(self):
+        # Row 20, 'Tennis Opus': BJK Cup reverse singles, never played
+        row = _pending(20, "Cori Gauff vs Anna Bondar", "Gauff 2-0", bet="Set Betting",
+                       day=(2026, 11, 22), ids="wta:54663|31728",
+                       start="2026-11-22T20:00:00.000Z")
+        old = [_feed_match("2025-05-15", 54663, 999), _feed_match("2026-11-21", 54663, 888)]
+        old2 = [_feed_match("2025-05-25", 31728, 777)]
+        _, resolved, writes, _ = self._run({"Tennis Opus": [row]}, {54663: old, 31728: old2})
+        self.assertEqual(writes[0][:4], ("Tennis Opus", 20, "VOID", 0.0))
+        self.assertIn("not played", writes[0][4])
+        self.assertIn("pick of 22-Nov-2026", resolved[0]["score_desc"])
+
+    def test_a_short_feed_proves_nothing(self):
+        row = _pending(20, "Cori Gauff vs Anna Bondar", "Gauff 2-0", bet="Set Betting",
+                       day=(2026, 11, 22), ids="wta:54663|31728")
+        short = [_feed_match("2026-11-25", 54663, 999)]   # starts after the match day
+        _, resolved, writes, _ = self._run({"Tennis Opus": [row]},
+                                           {54663: short, 31728: [_feed_match("2025-01-01", 31728, 1)]})
+        self.assertEqual(writes, [])
+        self.assertEqual(resolved, [])
+
+    def test_a_postponed_meeting_blocks_the_not_played_void(self):
+        row = _pending(563, "Stefano Travaglia vs Marvin Moeller", "Marvin Moeller Win",
+                       day=(2026, 11, 16), ids="atp:12097|52968", start="2026-11-17T09:00:00.000Z")
+        late = [_feed_match("2025-07-10", 12097, 1), _feed_match("2026-11-20", 12097, 52968)]
+        _, _, writes, _ = self._run({"Tennis Picks": [row]},
+                                    {12097: late, 52968: [_feed_match("2025-09-05", 52968, 2)]})
+        self.assertEqual(writes, [])
+
+    def test_an_ambiguous_name_is_never_guessed(self):
+        row = _pending(559, "Eliakim Coulibaly vs Filippo Moroni", "Eliakim Coulibaly Win")
+        two = {"data": [{"category": "player_atp", "result": [
+            {"id": 1, "name": "Eliakim Coulibaly"}, {"id": 2, "name": "Eliakim Coulibaly"}]}]}
+        _, _, writes, _ = self._run({"Tennis Picks": [row]}, {},
+                                    search={"Eliakim Coulibaly": two,
+                                            "Filippo Moroni": self._search(("Filippo Moroni", 3))["Filippo Moroni"]})
+        self.assertEqual(writes, [])
+
+    def test_the_pass_runs_once_a_day_over_both_tabs(self):
+        _, _, _, pend = self._run({}, {})
+        stranded = [c.kwargs["sheet_name"] for c in pend.call_args_list if c.kwargs.get("stranded")]
+        self.assertEqual(sorted(stranded), ["Tennis Opus", "Tennis Picks"])
+        regular = [c.kwargs["sheet_name"] for c in pend.call_args_list if not c.kwargs.get("stranded")]
+        self.assertEqual(regular, ["Tennis Opus"])   # the legacy tab takes no new rows
+        _, _, _, pend = self._run({}, {})              # same day: no second stranded pass
+        self.assertFalse(any(c.kwargs.get("stranded") for c in pend.call_args_list))
+
+    def test_a_failed_write_is_not_reported(self):
+        from unittest import mock
+        row = _pending(559, "Eliakim Coulibaly vs Filippo Moroni", "Eliakim Coulibaly Win",
+                       ids="atp:79634|70323", day=(2026, 11, 15))
+        feed = [_feed_match("2026-11-15", 70323, 79634, "6-7(7) 5-2 ret.", "retired")]
+        tar = self.tar
+
+        def pending(lookback, sheet_name, stranded=False):
+            return [row] if stranded and sheet_name == "Tennis Picks" else []
+
+        with mock.patch.object(tar, "get_pending_tennis_picks", side_effect=pending), \
+             mock.patch.object(tar, "update_tennis_row_result", return_value=False), \
+             mock.patch.object(tar, "finalize_tennis_workbook") as fin, \
+             mock.patch.object(tar, "_tennis_get", return_value={"data": feed}), \
+             mock.patch.object(tar.time, "sleep"):
+            stats, resolved = tar.run_tennis_auto_results()
+        self.assertEqual(resolved, [])
+        self.assertEqual(stats["errors"], 1)
+        fin.assert_not_called()
+
+
+class ResultRouting(unittest.TestCase):
+    """18 Dec 2026: 'tennis-results' carries 'Tennis Opus' results only; a late
+    settlement in the legacy history tab is Sheet-only."""
+
+    R = {"match": "A vs B", "bet_type": "Match Winner", "pick": "A Win", "odds": 1.5,
+         "result": "WIN", "pnl": 0.5, "score_desc": "A won 6-3 6-4"}
+
+    def test_opus_results_are_announced_legacy_ones_are_not(self):
+        from tennis_auto_results import tennis_result_message
+        self.assertIn("WIN", tennis_result_message({**self.R, "tab": "Tennis Opus"}))
+        self.assertIsNone(tennis_result_message({**self.R, "tab": "Tennis Picks"}))
+
+    def test_the_poller_posts_only_the_opus_row(self):
+        import asyncio
+        from unittest import mock
+        import run_all
+        resolved = [{**self.R, "tab": "Tennis Opus"},
+                    {**self.R, "match": "C vs D", "tab": "Tennis Picks"}]
+        with mock.patch.object(run_all, "run_tennis_auto_results", return_value=({}, resolved)), \
+             mock.patch.object(run_all, "send_to_discord", return_value=True) as send:
+            run_all._tennis_notified.clear()
+            asyncio.run(run_all.tennis_live_results_check())
+        self.assertEqual(send.call_count, 1)
+        self.assertEqual(send.call_args.args[0], "tennis-results")
+        self.assertIn("A vs B", send.call_args.args[1])
+        for word in ("claude", "opus", "sonnet", "anthropic"):
+            self.assertNotIn(word, send.call_args.args[1].lower())
 
 
 if __name__ == "__main__":

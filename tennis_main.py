@@ -2,8 +2,8 @@
 tennis_main.py — daily ATP/WTA tennis picks pipeline.
 
 Fully separate from the football system (main.py): its own RapidAPI data
-source, its own Claude system prompt, its own Google Sheets tab ('Tennis
-Picks' via tennis_excel_tracker.py), and its own schedule slot (12:30
+source, its own system prompt and model (TENNIS_MODEL, Opus 5.5 only), its own
+Google Sheets tab ('Tennis Opus' via tennis_excel_tracker.py), and its own schedule slot (12:30
 Europe/Brussels, 30 min after football's daily picks). It imports nothing
 from main.py / excel_tracker.py / tracker.py and shares no calibration data
 or sheet columns with football.
@@ -41,11 +41,9 @@ from card_generator import generate_tennis_picks_card
 from discord_bot import build_pick_embed, send_to_discord
 from env_loader import load_env
 from tennis_excel_tracker import (
-    TENNIS_MODEL_OPUS,
-    active_tennis_tab,
+    TENNIS_OPUS_SHEET_NAME,
     calculate_tennis_kelly_stake,
     log_tennis_pick,
-    tennis_model,
     tennis_picks_exist_for_today,
 )
 
@@ -91,11 +89,12 @@ TENNIS_LOWER_TIER_LABEL = "Lower Ranked"
 
 claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
-# ── The tennis model (17 Nov 2026) ────────────────────────────────────────────
-# TENNIS_MODEL (env var, read on every run) chooses the model; default Opus 5.5.
-# Each model writes to its own Sheet tab — see tennis_excel_tracker.TENNIS_MODEL_TABS.
-# Set TENNIS_MODEL=claude-sonnet-4-6 on Railway to switch back without a code
-# change. Opus 5.5 differs from Sonnet 4.6 in four ways that matter here:
+# ── The tennis model: Claude Opus 5.5, the ONLY one (18 Dec 2026) ─────────────
+# Opus 5.5 has made every tennis pick since 17 Nov 2026, into 'Tennis Opus'.
+# The Sonnet 4.6 path and the TENNIS_MODEL switch were removed on 18 Dec 2026:
+# there is no setting that picks another model, and a response that reports any
+# other model is refused before a single pick is logged or posted.
+# What matters about this model here:
 #   * no temperature — any sampling parameter is a 400 on Opus 5.5;
 #   * thinking is always on and bills as output; effort is the only control,
 #     and its default is 'medium', so it is set explicitly;
@@ -105,9 +104,9 @@ claude = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 # No server-side refusal fallback: a fallback would hand the slate to another
 # model and log its picks in the Opus book. A refusal fails the run instead
 # (picks-failed alert), which the book can tell apart.
+TENNIS_MODEL = "claude-opus-5-5"
 TENNIS_OPUS_MAX_TOKENS = 16000
 TENNIS_OPUS_EFFORT = "high"
-TENNIS_SONNET_MAX_TOKENS = 2048
 
 
 # ── RapidAPI helpers ──────────────────────────────────────────────────────────
@@ -994,26 +993,15 @@ def analyse_tennis_with_claude(fixtures_by_tour: dict[str, list[dict]]) -> list[
         for tour, fixtures in fixtures_by_tour.items()
     }
     payload = json.dumps(clean, indent=2, default=str)
-    model = tennis_model()
-    messages = [{"role": "user", "content": f"Upcoming tennis fixtures (next 48 hours):\n\n{payload}"}]
-    if model == TENNIS_MODEL_OPUS:
-        message = claude.messages.create(
-            model=model,
-            max_tokens=TENNIS_OPUS_MAX_TOKENS,
-            output_config={"effort": TENNIS_OPUS_EFFORT},
-            system=TENNIS_SYSTEM_PROMPT,
-            messages=messages,
-        )
-    else:
-        message = claude.messages.create(
-            model=model,
-            max_tokens=TENNIS_SONNET_MAX_TOKENS,
-            # temperature=0 via extra_body — anthropic 1.x removed the kwarg;
-            # Sonnet 4.6 still honours it and 0 keeps picks reproducible.
-            extra_body={"temperature": 0},
-            system=TENNIS_SYSTEM_PROMPT,
-            messages=messages,
-        )
+    model = TENNIS_MODEL
+    message = claude.messages.create(
+        model=model,
+        max_tokens=TENNIS_OPUS_MAX_TOKENS,
+        output_config={"effort": TENNIS_OPUS_EFFORT},
+        system=TENNIS_SYSTEM_PROMPT,
+        messages=[{"role": "user",
+                   "content": f"Upcoming tennis fixtures (next 48 hours):\n\n{payload}"}],
+    )
     # Record token usage before the parse below can raise — the call is
     # billed whether or not we manage to read the JSON.
     try:
@@ -1021,6 +1009,14 @@ def analyse_tennis_with_claude(fixtures_by_tour: dict[str, list[dict]]) -> list[
         record_anthropic_usage("tennis-picks", message.model, message.usage)
     except Exception as exc:
         log.debug("usage recording skipped: %s", exc)
+
+    # Every tennis pick comes from TENNIS_MODEL. The API names the model that
+    # actually answered; anything else fails the run (picks-failed alert)
+    # rather than logging another model's picks in the Opus book.
+    served = str(getattr(message, "model", "") or "")
+    if served != model and not served.startswith(model + "-"):
+        raise RuntimeError(f"tennis picks must come from {model}, but the response "
+                           f"came from {served or 'an unnamed model'}")
 
     stop = getattr(message, "stop_reason", None)
     if stop == "refusal":
@@ -1147,8 +1143,8 @@ async def daily_tennis_picks_job():
     if tennis_picks_exist_for_today():
         log.info("Tennis picks already logged for today — skipping")
         return
-    tab = active_tennis_tab()
-    log.info("Tennis model %s → writing to the '%s' tab", tennis_model(), tab)
+    tab = TENNIS_OPUS_SHEET_NAME
+    log.info("Tennis model %s → writing to the '%s' tab", TENNIS_MODEL, tab)
 
     try:
         raw_by_tour = fetch_upcoming_tennis_matches()
@@ -1183,7 +1179,7 @@ async def daily_tennis_picks_job():
         _notify_tennis_picks_failed("the analysis could not be completed", detail=str(exc))
         try:
             from usage_tracker import alert_anthropic_failure
-            alert_anthropic_failure("tennis-picks", exc, tennis_model())
+            alert_anthropic_failure("tennis-picks", exc, TENNIS_MODEL)
         except Exception as inner:
             log.debug("failure alert skipped: %s", inner)
         return
@@ -1277,7 +1273,7 @@ async def daily_tennis_picks_job():
 
     sent = await asyncio.to_thread(post_tennis_picks_to_discord, publishable)
     if sent:
-        log.info("Posted %d/%d tennis picks to Discord 'tennis-picks'",
+        log.info("Posted %d/%d tennis picks to Discord (tennis-picks / tennis-picks-lower)",
                  sent, len(publishable))
     else:
         log.error(

@@ -1,7 +1,7 @@
 """
-CLI to manually settle or override a TENNIS pick. Searches the active model's
-tab first ('Tennis Opus' while TENNIS_MODEL is Opus), then the Sonnet history
-('Tennis Picks'). The pick is paid at its market price when one was captured.
+CLI to manually settle or override a TENNIS pick. Searches 'Tennis Opus' first,
+then the read-only Sonnet history ('Tennis Picks'), whose last pending rows may
+still be settled. The pick is paid at its market price when one was captured.
 
 Usage:
     python tennis_update_result.py "Sinner vs Alcaraz" "Match Winner" WIN
@@ -39,7 +39,7 @@ def main():
 
     if not update_tennis_result(match_query, pick_query, result):
         print("\nNo matching pending tennis pick found.")
-        print("Tip: check the match name and pick exactly as logged in the Tennis Picks tab.")
+        print("Tip: check the match name and pick exactly as logged in the 'Tennis Opus' tab.")
         sys.exit(1)
 
 

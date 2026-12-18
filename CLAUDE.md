@@ -60,19 +60,34 @@ is no longer a difference between the two pipelines — what remains specific to
 tennis is WHICH channels it uses. Tennis picks are split by rank tier: both players inside `TENNIS_RANK_THRESHOLD`
 (default 150) → `tennis-picks`; either player outside or unranked →
 `tennis-picks-lower` (the tier is also logged to the Sheet's 'Rank Tier'
-column). The picks-failed alert goes to `tennis-picks`. Settled results go
+column). The picks-failed alert goes to `tennis-picks`. Settled 'Tennis Opus' results go
 to `tennis-results` (`run_all.py` `tennis_live_results_check`) — never the
 football `results-cards` channel.
 `TELEGRAM_TENNIS_CHANNEL_ID` was removed on 10 Jul 2026 and every remaining
 `TELEGRAM_*` variable on 18 Aug 2026; do not reintroduce any of them.
 
-**Tennis model and tabs (17 Nov 2026).** `TENNIS_MODEL` (env var) picks the
-model — `claude-opus-5-5` by default, `claude-sonnet-4-6` to switch back with no
-code change — and each model writes to its OWN tab ('Tennis Opus' / 'Tennis
-Picks') with its own SIM bankroll, summary and calibration. Never write one
-model's picks into the other's tab. Settlement (`run_tennis_auto_results`) always
-covers BOTH tabs. Subscriber-facing text never names a model or vendor (embeds,
-card, scrubbed picks-failed alert). Opus 5.5 rejects any temperature, needs the
+**Tennis model and tabs — Opus 5.5 ONLY (18 Dec 2026).** `tennis_main.TENNIS_MODEL
+= "claude-opus-5-5"` makes every tennis pick, into 'Tennis Opus' (it has since
+17 Nov 2026). The Sonnet 4.6 path and the `TENNIS_MODEL` env switch were removed
+on 18 Dec 2026 — do not reintroduce either; a response that reports any other
+model fails the run before anything is logged or posted. 'Tennis Picks' is the
+Sonnet history (10 Jul - 16 Nov 2026): **read-only**, never delete it.
+`log_tennis_pick` refuses it, and only settlement writes it (Result, P&L,
+Settlement Note, then its own totals and 'Tennis Summary').
+- **Two settlement passes.** Every 30 min: 'Tennis Opus' rows inside
+  `LOOKBACK_DAYS = 4`. Once a day (and on the first poll after a restart): the
+  STRANDED rows of BOTH tabs — pending and older than the window, which nothing
+  revisited before, so 4 legacy rows and 3 Opus rows sat PENDING for weeks. A
+  stranded row settles only on a certain answer: the meeting in a player's
+  past-matches feed (ids stored, else `/tennis/v2/search` on an EXACT name with
+  one hit), or VOID as not played when both feeds reach back past the day
+  without it. A meeting of the pair within 7 days of the expected day blocks
+  that VOID. Anything less stays PENDING for the next day. Each late settlement
+  writes a 'Settlement Note'.
+- **`tennis_result_message(r)` is the ONE routing decision**: a 'Tennis Opus'
+  result posts to `tennis-results`; a legacy-tab settlement is Sheet-only.
+Subscriber-facing text never names a model or vendor (embeds,
+card, results, scrubbed picks-failed alert). Opus 5.5 rejects any temperature, needs the
 first TEXT block parsed, and gets `max_tokens=16000`. Tennis rows settle at the
 market price whenever one was captured ('Market Odds', else 'Market Prob %').
 Pick-time Odds API prices are ON (`TENNIS_ODDS_API_ENABLED`); closing-odds

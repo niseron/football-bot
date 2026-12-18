@@ -2,10 +2,16 @@
 Google Sheets tracking layer for the TENNIS picks system.
 
 Fully independent of excel_tracker.py (the football layer): it opens its own
-gspread client, reads and writes ONLY the 'Tennis Picks' worksheet, and shares
-no functions, headers, or state with the football data path. Every write in
-this module is hard-targeted at TENNIS_SHEET_NAME so tennis data can never
-land in football rows or vice versa.
+gspread client, reads and writes ONLY the tennis worksheets, and shares no
+functions, headers, or state with the football data path.
+
+Two tabs (18 Dec 2026):
+  * 'Tennis Opus'  — the ONLY tab new tennis picks are written to. Every
+    default in this module points here.
+  * 'Tennis Picks' — the Sonnet 4.6 book, 10 Jul - 16 Nov 2026. Read-only
+    HISTORY: log_tennis_pick refuses it. Its last pending rows are still
+    settled in place (tennis_auto_results' stranded pass), and settling
+    rebuilds its own running totals and 'Tennis Summary'. Never delete it.
 """
 from __future__ import annotations
 
@@ -19,40 +25,11 @@ import gspread
 
 log = logging.getLogger(__name__)
 
-TENNIS_SHEET_NAME = "Tennis Picks"          # Sonnet history (10 Jul - 17 Nov 2026)
-TENNIS_OPUS_SHEET_NAME = "Tennis Opus"      # Opus 5.5 picks, from 17 Nov 2026
-
-# ── Which model makes the tennis picks, and which tab they go to ──────────────
-# TENNIS_MODEL (env var) picks the model; each model writes to ITS OWN tab with
-# its own SIM bankroll, summary and calibration, so the two books never mix.
-# Switching back to Sonnet is a Railway variable change (TENNIS_MODEL=
-# claude-sonnet-4-6), no code change: Sonnet then resumes in 'Tennis Picks'.
-# Settlement always covers BOTH tabs, whichever model is active, so a switch
-# never strands the other tab's pending rows.
-TENNIS_MODEL_OPUS = "claude-opus-5-5"
-TENNIS_MODEL_SONNET = "claude-sonnet-4-6"
-DEFAULT_TENNIS_MODEL = TENNIS_MODEL_OPUS
-TENNIS_MODEL_TABS = {
-    TENNIS_MODEL_SONNET: TENNIS_SHEET_NAME,
-    TENNIS_MODEL_OPUS: TENNIS_OPUS_SHEET_NAME,
-}
-
-
-def tennis_model() -> str:
-    """The model making tennis picks: TENNIS_MODEL, else Opus 5.5. An unknown
-    value logs an ERROR and falls back to the default rather than writing a new
-    model's picks into another model's book."""
-    m = (os.environ.get("TENNIS_MODEL") or DEFAULT_TENNIS_MODEL).strip()
-    if m not in TENNIS_MODEL_TABS:
-        log.error("TENNIS_MODEL=%r is not supported (use one of: %s) — using %s",
-                  m, ", ".join(TENNIS_MODEL_TABS), DEFAULT_TENNIS_MODEL)
-        return DEFAULT_TENNIS_MODEL
-    return m
-
-
-def active_tennis_tab() -> str:
-    """The tab NEW tennis picks are written to (the active model's)."""
-    return TENNIS_MODEL_TABS[tennis_model()]
+TENNIS_OPUS_SHEET_NAME = "Tennis Opus"      # every tennis pick, from 17 Nov 2026
+TENNIS_LEGACY_SHEET_NAME = "Tennis Picks"   # Sonnet history, 10 Jul - 16 Nov 2026: read-only
+# Settlement visits both, the live tab first. Only settlement may write the
+# legacy tab (Result, P&L, Settlement Note, then its totals and summary).
+TENNIS_SETTLEMENT_TABS = (TENNIS_OPUS_SHEET_NAME, TENNIS_LEGACY_SHEET_NAME)
 
 # New columns must be appended at the END — result/P&L logic addresses
 # columns G/H by letter throughout this module.
@@ -152,7 +129,7 @@ def _get_spreadsheet() -> gspread.Spreadsheet:
     return _get_client().open_by_key(os.environ.get("GOOGLE_SHEETS_ID", ""))
 
 
-def _tennis_ws(sheet_name: str = TENNIS_SHEET_NAME) -> gspread.Worksheet:
+def _tennis_ws(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> gspread.Worksheet:
     """Return a tennis picks worksheet, creating it (with headers) if missing."""
     ss = _get_spreadsheet()
     try:
@@ -164,7 +141,7 @@ def _tennis_ws(sheet_name: str = TENNIS_SHEET_NAME) -> gspread.Worksheet:
         return ws
 
 
-def init_tennis_sheet(sheet_name: str = TENNIS_SHEET_NAME) -> None:
+def init_tennis_sheet(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> None:
     """Ensure a tennis picks tab exists with the full current header row."""
     try:
         ws = _tennis_ws(sheet_name)
@@ -200,7 +177,7 @@ _WHITE_TEXT  = {"red": 1.0, "green": 1.0, "blue": 1.0}
 _BLACK_TEXT  = {"red": 0.0, "green": 0.0, "blue": 0.0}
 
 
-def _apply_tennis_formatting(sheet_name: str = TENNIS_SHEET_NAME) -> None:
+def _apply_tennis_formatting(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> None:
     try:
         ss = _get_spreadsheet()
         ws = ss.worksheet(sheet_name)
@@ -369,7 +346,7 @@ def log_tennis_pick(
     stake_eur: float | None = None,
     player_ids: str | None = None,
     market_odds: float | None = None,
-    sheet_name: str = TENNIS_SHEET_NAME,
+    sheet_name: str = TENNIS_OPUS_SHEET_NAME,
 ) -> bool:
     """
     Log one tennis pick.
@@ -382,7 +359,13 @@ def log_tennis_pick(
     with no row never settles, never reaches the summary and never moves the
     running total, so publishing it would tell a reader a bet is live that the
     book has already declined.
+
+    The legacy 'Tennis Picks' tab is refused outright (18 Dec 2026): it is the
+    Sonnet history and no new pick may ever land in it.
     """
+    if sheet_name == TENNIS_LEGACY_SHEET_NAME:
+        raise ValueError(f"'{TENNIS_LEGACY_SHEET_NAME}' is read-only history — new tennis "
+                         f"picks go to '{TENNIS_OPUS_SHEET_NAME}'")
     dt = datetime.fromisoformat(pick_date) if pick_date else datetime.now()
     date_str = dt.strftime("%d-%b-%Y")
     target_date = dt.date()
@@ -432,14 +415,15 @@ def log_tennis_pick(
 
 
 def tennis_picks_exist_for_today(sheet_names=None) -> bool:
-    """True if any pick dated today is already in ANY tennis picks tab.
+    """True if any pick dated today is already in the tennis picks tab.
 
     Sheet-based duplicate-run guard — the tennis system deliberately does not
-    touch the football picks.db SQLite file. Every tab is checked (17 Nov
-    2026), so switching TENNIS_MODEL mid-day cannot post a second slate.
+    touch the football picks.db SQLite file. Only 'Tennis Opus' is read: the
+    legacy tab can never hold a row dated today, since nothing writes picks
+    to it any more.
     """
     rows: list[list[str]] = []
-    for name in (sheet_names or TENNIS_MODEL_TABS.values()):
+    for name in (sheet_names or (TENNIS_OPUS_SHEET_NAME,)):
         try:
             rows += _tennis_ws(name).get_all_values()[1:]
         except Exception as exc:
@@ -460,8 +444,11 @@ def tennis_picks_exist_for_today(sheet_names=None) -> bool:
 # ── Pending rows ──────────────────────────────────────────────────────────────
 
 def get_pending_tennis_picks(lookback_days: int = 7,
-                             sheet_name: str = TENNIS_SHEET_NAME) -> list[dict]:
-    """Rows with no Result within the lookback window, each with its 1-based sheet row."""
+                             sheet_name: str = TENNIS_OPUS_SHEET_NAME,
+                             stranded: bool = False) -> list[dict]:
+    """Rows with no Result within the lookback window, each with its 1-based
+    sheet row. With stranded=True, the OTHER side of the cutoff instead: pending
+    rows dated before the window, which the 30-minute pass never revisits."""
     try:
         rows = _tennis_ws(sheet_name).get_all_values()
     except Exception as exc:
@@ -484,7 +471,7 @@ def get_pending_tennis_picks(lookback_days: int = 7,
             pick_date = datetime.strptime(row[0], "%d-%b-%Y").date()
         except ValueError:
             continue
-        if pick_date < cutoff:
+        if (pick_date < cutoff) != stranded:
             continue
         # 'odds' is the price the row SETTLES at — market whenever captured
         price, basis = settlement_odds(
@@ -506,7 +493,7 @@ def get_pending_tennis_picks(lookback_days: int = 7,
     return pending
 
 
-def get_unsettled_tennis_picks_with_start(sheet_name: str = TENNIS_SHEET_NAME) -> list[dict]:
+def get_unsettled_tennis_picks_with_start(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> list[dict]:
     """
     Unsettled (no Result) tennis picks that have a logged Kickoff/Start Time,
     each with its 1-based sheet row. Empty list (never raises) on any failure —
@@ -549,10 +536,12 @@ def get_unsettled_tennis_picks_with_start(sheet_name: str = TENNIS_SHEET_NAME) -
 # ── Write result / closing odds for one row ───────────────────────────────────
 
 def update_tennis_row_result(sheet_row: int, result: str, pnl: float,
-                             sheet_name: str = TENNIS_SHEET_NAME) -> bool:
+                             sheet_name: str = TENNIS_OPUS_SHEET_NAME,
+                             note: str | None = None) -> bool:
     """
-    Write Result (G) and P&L (H) to a specific Tennis Picks row.
-    Returns True on success, False if the write failed.
+    Write Result (G) and P&L (H) to one row of a tennis tab, plus its
+    'Settlement Note' when `note` is given (late settlements explain
+    themselves). Returns True on success, False if the write failed.
 
     The bool matters (added 13 Aug 2026). This used to return None on both
     paths, swallowing the exception into a log line — and both callers then
@@ -563,13 +552,17 @@ def update_tennis_row_result(sheet_row: int, result: str, pnl: float,
     stay that way until it aged out of the lookback window. Silent, and the
     Discord message actively hid it. Callers now gate on this value.
     """
+    updates = [
+        {"range": f"G{sheet_row}", "values": [[result]]},
+        {"range": f"H{sheet_row}", "values": [[round(pnl, 2)]]},
+    ]
+    if note:
+        note_a1 = _col_letter(TENNIS_HEADERS.index("Settlement Note") + 1)
+        updates.append({"range": f"{note_a1}{sheet_row}", "values": [[note]]})
     try:
         ss = _get_spreadsheet()
         ws = ss.worksheet(sheet_name)
-        ws.batch_update([
-            {"range": f"G{sheet_row}", "values": [[result]]},
-            {"range": f"H{sheet_row}", "values": [[round(pnl, 2)]]},
-        ])
+        ws.batch_update(updates)
         _apply_tennis_formatting(sheet_name)
         return True
     except Exception as exc:
@@ -578,7 +571,7 @@ def update_tennis_row_result(sheet_row: int, result: str, pnl: float,
 
 
 def update_tennis_closing_odds(sheet_row: int, closing_odds: float,
-                               sheet_name: str = TENNIS_SHEET_NAME) -> bool:
+                               sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> bool:
     """
     Write (overwriting any prior value) the Closing Odds cell for one tennis row.
     Called repeatedly as the match start approaches — the last write before the
@@ -603,7 +596,7 @@ def update_tennis_closing_odds(sheet_row: int, closing_odds: float,
 
 # ── Simulated Kelly staking (mirrors football's calculate_kelly_stake) ────────
 
-def get_tennis_bet_type_breakdown(sheet_name: str = TENNIS_SHEET_NAME) -> list[dict]:
+def get_tennis_bet_type_breakdown(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> list[dict]:
     """Per-bet-type record from one tab's settled rows:
     [{"bet_type", "wins", "losses", "win_rate", "total"}, ...]."""
     try:
@@ -636,7 +629,7 @@ def get_tennis_bet_type_breakdown(sheet_name: str = TENNIS_SHEET_NAME) -> list[d
 
 
 def calculate_tennis_kelly_stake(bet_type: str, odds: float, confidence: str,
-                                 sheet_name: str = TENNIS_SHEET_NAME) -> dict:
+                                 sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> dict:
     """
     Return {"stake": euros, "note": str} — same half-Kelly / 5%-cap logic as
     football's calculate_kelly_stake, sized against TENNIS_REAL_BANKROLL
@@ -673,7 +666,7 @@ _LIGHT_GREEN = _rgb("#e8f5e9")
 _LIGHT_RED   = _rgb("#ffebee")
 
 
-def recalculate_tennis_running_totals(sheet_name: str = TENNIS_SHEET_NAME) -> None:
+def recalculate_tennis_running_totals(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> None:
     """Rebuild the 'Running P&L (u)' and 'Bankroll € (SIM)' columns from the
     settled rows, top to bottom — the same way football's
     _recalculate_running_total maintains its cols I/J. Bankroll is the
@@ -751,7 +744,7 @@ def _col_letter(col: int) -> str:
 TENNIS_SUMMARY_SHEET_NAME = "Tennis Summary"
 TENNIS_OPUS_SUMMARY_SHEET_NAME = "Tennis Opus Summary"
 TENNIS_SUMMARY_TABS = {
-    TENNIS_SHEET_NAME: TENNIS_SUMMARY_SHEET_NAME,
+    TENNIS_LEGACY_SHEET_NAME: TENNIS_SUMMARY_SHEET_NAME,
     TENNIS_OPUS_SHEET_NAME: TENNIS_OPUS_SUMMARY_SHEET_NAME,
 }
 
@@ -774,7 +767,7 @@ def _best_group(pnl: dict[str, float], counts: dict[str, int]) -> tuple[str, flo
 
 def _tennis_summary_data(rows: list[list[str]],
                          title: str = "TENNIS PERFORMANCE SUMMARY") -> list[list]:
-    """The Tennis Summary tab's cells for these Tennis Picks body rows. Pure —
+    """A tennis summary tab's cells for one tennis tab's body rows. Pure —
     no Sheets I/O — so the layout is testable."""
     res_col  = TENNIS_HEADERS.index("Result")
     pnl_col  = TENNIS_HEADERS.index("P&L")
@@ -890,8 +883,8 @@ def _tennis_summary_data(rows: list[list[str]],
     return data
 
 
-def _refresh_tennis_summary(sheet_name: str = TENNIS_SHEET_NAME) -> None:
-    """Rebuild the 'Tennis Summary' tab from the Tennis Picks rows: overall
+def _refresh_tennis_summary(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> None:
+    """Rebuild one tab's summary ('Tennis Opus Summary' / 'Tennis Summary'): overall
     record, win rate, units P&L and ROI per unit staked, simulated bankroll and
     its change, best bet type and confidence level (20+ settled only), a
     per-bet-type breakdown (win-rate-desc, same as football's), plus a
@@ -909,7 +902,7 @@ def _refresh_tennis_summary(sheet_name: str = TENNIS_SHEET_NAME) -> None:
     ws_sum.update("A1", data, value_input_option="RAW")
 
 
-def finalize_tennis_workbook(sheet_name: str = TENNIS_SHEET_NAME) -> None:
+def finalize_tennis_workbook(sheet_name: str = TENNIS_OPUS_SHEET_NAME) -> None:
     """Recalculate running totals and refresh the Tennis Summary tab —
     the tennis mirror of football's finalize_workbook(). Call after any
     result settles (auto or manual); each step is independently guarded."""
@@ -928,13 +921,12 @@ def finalize_tennis_workbook(sheet_name: str = TENNIS_SHEET_NAME) -> None:
 def update_tennis_result(match_query: str, pick_query: str, result: str,
                          pnl: float | None = None, sheet_name: str | None = None) -> bool:
     """Manually settle the most recent PENDING row matching the queries. With no
-    sheet_name, the active model's tab is searched first, then the other."""
+    sheet_name, 'Tennis Opus' is searched first, then the legacy history tab."""
     result = result.upper()
     if result not in TENNIS_SETTLED_RESULTS:
         raise ValueError(f"Result must be WIN, LOSS or VOID — got '{result}'")
     if sheet_name is None:
-        active = active_tennis_tab()
-        for name in [active] + [t for t in TENNIS_MODEL_TABS.values() if t != active]:
+        for name in TENNIS_SETTLEMENT_TABS:
             if _update_tennis_result_in(name, match_query, pick_query, result, pnl):
                 return True
         return False
@@ -1008,6 +1000,5 @@ if __name__ == "__main__":
 
     load_env()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    for _name in TENNIS_MODEL_TABS.values():
-        init_tennis_sheet(_name)
-        print(f"'{_name}' tab ready.")
+    init_tennis_sheet(TENNIS_OPUS_SHEET_NAME)
+    print(f"'{TENNIS_OPUS_SHEET_NAME}' tab ready.")

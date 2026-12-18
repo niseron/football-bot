@@ -1,16 +1,25 @@
 """
 tennis_auto_results.py — automatic result checker for the TENNIS system.
 
-Mirrors the football auto_results.py structure: scans unsettled Tennis Picks
-rows, fetches completed matches from the Tennis API (fixtures by date, both
-tours), evaluates each bet type, writes Result/P&L to the Tennis Picks tab,
-and returns the newly settled picks so run_all.py's tennis_live_results_check
-can send Discord notifications from the identical trigger.
+Mirrors the football auto_results.py structure: scans unsettled rows, fetches
+completed matches from the Tennis API, evaluates each bet type, writes
+Result/P&L to the row's own tab, and returns the newly settled picks so
+run_all.py's tennis_live_results_check can send Discord notifications from the
+identical trigger.
+
+Two passes (18 Dec 2026):
+  * every 30 minutes — 'Tennis Opus' rows inside LOOKBACK_DAYS. The legacy
+    'Tennis Picks' tab takes no new picks, so it never has a row in there.
+  * once a day — STRANDED rows, pending and older than the window, in BOTH
+    tabs. Each settles only on a certain answer: the meeting in a player's
+    past-matches feed, or VOID as not played when both feeds reach back past
+    the match day without it. Anything less stays PENDING for the next day.
+    This is what keeps the legacy tab's last rows settling until none are left.
 
 Fully independent of the football data path: reads/writes only via
-tennis_excel_tracker. Notifications are Discord-ONLY — each settled pick's
-result text goes to the 'tennis-results' Discord channel key (tennis never
-posts to the tennis channels, never football's results-cards).
+tennis_excel_tracker. Notifications are Discord-ONLY and go through
+tennis_result_message(): a 'Tennis Opus' result posts to 'tennis-results'; a
+row settled in the legacy history tab is Sheet-only, never announced.
 
 Bet type settlement (units: WIN = odds−1, LOSS = −1, VOID = 0):
 - Match Winner     — picked player won the match
@@ -34,14 +43,17 @@ import time
 from datetime import date, datetime, timedelta, timezone
 
 from tennis_excel_tracker import (
-    TENNIS_MODEL_TABS,
+    TENNIS_OPUS_SHEET_NAME,
+    TENNIS_SETTLEMENT_TABS,
     finalize_tennis_workbook,
     get_pending_tennis_picks,
+    settlement_pnl,
     update_tennis_row_result,
 )
 from tennis_main import (
     TOURS,
     _data_list,
+    _normalize_player,
     _tennis_get,
     _tennis_get_paged,
     best_fixture_match,
@@ -52,11 +64,30 @@ log = logging.getLogger(__name__)
 
 LOOKBACK_DAYS = 4  # picks cover fixtures up to 48h out, plus finish-day slack
 
+# Stranded pass: at most once per STRANDED_PASS_INTERVAL per process (and on the
+# first poll after a restart). Each stranded row costs at most 2 search + 2
+# past-matches calls, so a handful of rows is a few dozen calls a day, and none
+# once they are closed. A meeting of the pair within STRANDED_NEARBY_DAYS after
+# the expected day blocks the not-played VOID: a postponed match was played.
+STRANDED_PASS_INTERVAL = timedelta(hours=24)
+STRANDED_NEARBY_DAYS = 7
+_last_stranded_pass: datetime | None = None
+
 _fixtures_cache: dict[tuple[str, date], tuple[datetime, list[dict]]] = {}
 _CACHE_TTL = timedelta(minutes=30)
 
 
 # ── Result notification text (sent to Discord 'tennis-results' by run_all.py) ─
+
+def tennis_result_message(r: dict) -> str | None:
+    """The ONE place that decides whether a settled tennis row is announced:
+    the 'tennis-results' text for a 'Tennis Opus' row, None for anything else.
+    The legacy 'Tennis Picks' tab is history; its late settlements are written
+    to the Sheet and never posted (18 Dec 2026)."""
+    if r.get("tab") != TENNIS_OPUS_SHEET_NAME:
+        return None
+    return _format_tennis_result_notification(r)
+
 
 def _format_tennis_result_notification(r: dict) -> str:
     _EMOJI  = {"WIN": "✅", "LOSS": "❌", "VOID": "⬜"}
@@ -304,19 +335,179 @@ def _score_description(p1_name: str, p2_name: str, result_str: str) -> str:
 
 def run_tennis_auto_results(lookback_days: int = LOOKBACK_DAYS) -> tuple[dict, list[dict]]:
     """
-    Scan pending rows in EVERY tennis tab (the Sonnet history 'Tennis Picks'
-    and the Opus 'Tennis Opus', whichever model is active — a switch must never
-    strand the other tab's pending rows), fetch completed matches from the
-    Tennis API, update each row in its own tab. Returns (stats_dict,
-    list_of_newly_resolved_picks) — the same contract as football's
-    run_auto_results; each resolved pick carries its 'tab'.
+    Settle 'Tennis Opus' rows inside the lookback window, then — at most once
+    per STRANDED_PASS_INTERVAL — the stranded rows of BOTH tabs (see the module
+    docstring). Returns (stats_dict, list_of_newly_resolved_picks) — the same
+    contract as football's run_auto_results; each resolved pick carries its
+    'tab', and run_all announces it only through tennis_result_message().
     """
-    stats = {"checked": 0, "updated": 0, "not_finished": 0, "no_match": 0, "errors": 0}
+    global _last_stranded_pass
+    stats = {"checked": 0, "updated": 0, "not_finished": 0, "no_match": 0, "errors": 0,
+             "stranded_checked": 0}
     resolved: list[dict] = []
     _past_matches_cache.clear()   # players add matches daily — never serve a stale feed
-    for tab in TENNIS_MODEL_TABS.values():
-        _settle_tennis_tab(tab, lookback_days, stats, resolved)
+    _settle_tennis_tab(TENNIS_OPUS_SHEET_NAME, lookback_days, stats, resolved)
+
+    now = datetime.now(timezone.utc)
+    if _last_stranded_pass is None or now - _last_stranded_pass >= STRANDED_PASS_INTERVAL:
+        for tab in TENNIS_SETTLEMENT_TABS:
+            _settle_stranded_rows(tab, lookback_days, stats, resolved)
+        _last_stranded_pass = now
     return stats, resolved
+
+
+# ── Stranded rows: pending past the window (once a day, both tabs) ───────────
+
+def _search_player_id(name: str) -> tuple[str, int] | None:
+    """(tour, id) for a player via the API's search, on an EXACT name match
+    (after normalisation) only. None when absent, or when the name maps to
+    more than one player — a wrong id would settle the row off another match."""
+    time.sleep(1)
+    js = _tennis_get("/tennis/v2/search", params={"search": name})
+    if not isinstance(js, dict):
+        return None
+    want = _normalize_player(name)
+    hits: set[tuple[str, int]] = set()
+    for cat in js.get("data") or []:
+        category = str(cat.get("category", ""))
+        if not category.startswith("player_"):
+            continue
+        tour = category.split("_", 1)[1]
+        if tour not in TOURS:
+            continue
+        for r in cat.get("result") or []:
+            if r.get("id") and _normalize_player(r.get("name", "")) == want:
+                hits.add((tour, int(r["id"])))
+    return next(iter(hits)) if len(hits) == 1 else None
+
+
+def _feed_dates(matches: list[dict]) -> list[str]:
+    return [d for d in (str(m.get("date", ""))[:10] for m in matches) if d]
+
+
+def _stranded_verdict(p: dict) -> tuple[str, str, str] | None:
+    """(result, score description, Settlement Note) for one stranded row when
+    the answer is CERTAIN, else None (logged) and the row stays PENDING."""
+    match = p["match"]
+    if " vs " not in match:
+        log.warning("Stranded tennis row '%s' — cannot parse the match name", match)
+        return None
+    n1, n2 = (s.strip() for s in match.split(" vs ", 1))
+    today = datetime.now(timezone.utc).strftime("%d %b %Y")
+    picked_on = p["date"].strftime("%d-%b-%Y")
+
+    ids = _parse_player_ids(p.get("player_ids") or "")
+    source = "stored player ids"
+    if ids is None:
+        a, b = _search_player_id(n1), _search_player_id(n2)
+        if a is None or b is None or a[0] != b[0]:
+            log.info("Stranded tennis row '%s' (%s) — no unambiguous player ids for both "
+                     "names; stays PENDING", match, picked_on)
+            return None
+        ids, source = (a[0], a[1], b[1]), "player ids from the API's player search"
+    tour, id1, id2 = ids
+
+    days = sorted(_candidate_dates(p))
+    past = _find_past_match_by_ids(tour, id1, id2, {d.isoformat() for d in days})
+    if past is not None:
+        result_str = (past.get("result") or "").strip()
+        result_type = str(past.get("result_type") or "").strip().lower()
+        p1_name = (past.get("player1") or {}).get("name", n1)
+        p2_name = (past.get("player2") or {}).get("name", n2)
+        played_on = str(past.get("date", ""))[:10]
+        if result_type and result_type != "completed":
+            result = "VOID"
+            desc = f"{result_str or '(no score)'} ({result_type} — settled VOID)"
+        elif not result_str:
+            log.info("Stranded tennis row '%s' — meeting found without a score; stays PENDING", match)
+            return None
+        else:
+            result = evaluate_tennis_pick(p["bet_type"], p["pick"], p1_name, p2_name, result_str)
+            if result == "PENDING":
+                log.warning("Stranded tennis row '%s' — could not evaluate bet_type='%s' "
+                            "pick='%s' on '%s'; stays PENDING", match, p["bet_type"],
+                            p["pick"], result_str)
+                return None
+            desc = _score_description(p1_name, p2_name, result_str)
+        note = (f"Settled {today}, after the {LOOKBACK_DAYS}-day window ({source}): "
+                f"{p1_name} vs {p2_name} {result_str or result_type} on {played_on}, from the feed.")
+        return result, f"{desc} (pick of {picked_on})", note
+
+    # Not on the expected days. VOID as not played only when that is PROVEN.
+    feeds = [_fetch_past_matches(tour, id1), _fetch_past_matches(tour, id2)]
+    dates = [_feed_dates(f) for f in feeds]
+    if not dates[0] or not dates[1]:
+        log.info("Stranded tennis row '%s' — a player's past-matches feed is empty; "
+                 "stays PENDING", match)
+        return None
+    first = days[0].isoformat()
+    window_end = (days[0] + timedelta(days=STRANDED_NEARBY_DAYS)).isoformat()
+    nearby = sorted({
+        str(m.get("date", ""))[:10] for f in feeds for m in f
+        if {id1, id2} <= {m.get("player1Id"), m.get("player2Id")}
+        and first <= str(m.get("date", ""))[:10] <= window_end
+    })
+    if nearby:
+        log.warning("Stranded tennis row '%s' (%s) — the pair met on %s, off the expected "
+                    "day(s); stays PENDING for a manual settlement", match, picked_on,
+                    ", ".join(nearby))
+        return None
+    reach = max(min(d) for d in dates)
+    if reach >= first:
+        log.info("Stranded tennis row '%s' — the feeds only reach back to %s, not past %s; "
+                 "stays PENDING", match, reach, first)
+        return None
+    note = (f"VOID {today} — not played: neither player's past-matches feed (reaching "
+            f"back to {reach}) lists this meeting ({source}).")
+    return ("VOID",
+            f"not played — neither player's match record lists it (pick of {picked_on}; settled VOID)",
+            note)
+
+
+def _settle_stranded_rows(tab: str, lookback_days: int, stats: dict,
+                          resolved: list[dict]) -> None:
+    """Settle this tab's stranded rows that have a certain answer."""
+    pending = get_pending_tennis_picks(lookback_days, sheet_name=tab, stranded=True)
+    if not pending:
+        log.info("No stranded tennis rows in '%s'.", tab)
+        return
+    log.info("Checking %d stranded tennis row(s) in '%s' (pending, older than %d days).",
+             len(pending), tab, lookback_days)
+    written = 0
+    for p in pending:
+        stats["stranded_checked"] += 1
+        try:
+            verdict = _stranded_verdict(p)
+        except Exception as exc:
+            log.warning("Stranded tennis row '%s' — check failed (%s); stays PENDING",
+                        p.get("match"), exc)
+            stats["errors"] += 1
+            continue
+        if verdict is None:
+            continue
+        result, score_desc, note = verdict
+        pnl = settlement_pnl(result, p["odds"])
+        # Same gate as the 30-minute pass: never report a settlement not written
+        if not update_tennis_row_result(p["sheet_row"], result, pnl, sheet_name=tab, note=note):
+            log.error("Stranded %s [%s→%s] — Sheets write FAILED, left PENDING and NOT "
+                      "reported settled", p["match"], p["pick"], result)
+            stats["errors"] += 1
+            continue
+        stats["updated"] += 1
+        written += 1
+        log.info("Stranded %s [%s→%s] in '%s' — %s", p["match"], p["pick"], result, tab, note)
+        resolved.append({
+            "tab":        tab,
+            "match":      p["match"],
+            "bet_type":   p["bet_type"],
+            "pick":       p["pick"],
+            "odds":       p["odds"],
+            "result":     result,
+            "pnl":        pnl,
+            "score_desc": score_desc,
+        })
+    if written:
+        finalize_tennis_workbook(tab)
 
 
 def _settle_tennis_tab(tab: str, lookback_days: int, stats: dict, resolved: list[dict]) -> None:
@@ -483,5 +674,6 @@ if __name__ == "__main__":
     print(f"  Not finished: {stats['not_finished']}")
     print(f"  No API match: {stats['no_match']}")
     print(f"  Errors      : {stats['errors']}")
+    print(f"  Stranded    : {stats['stranded_checked']} checked")
     for r in resolved:
-        print(f"\n{_format_tennis_result_notification(r)}")
+        print(f"\n[{r['tab']}]\n{_format_tennis_result_notification(r)}")

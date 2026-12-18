@@ -3,9 +3,9 @@
 Football jobs: daily picks, live result checks, closing odds, weekly summary.
 Tennis jobs:   daily tennis picks, tennis live result checks.
 
-Tennis has NO closing-odds job: The Odds API was switched off for tennis on
-6 Aug 2026 (see tennis_main.TENNIS_ODDS_API_ENABLED) so all Odds API units go
-to football. Football keeps its closing-odds poller unchanged.
+Tennis has NO closing-odds job (tennis_main.TENNIS_CLOSING_ODDS_ENABLED is off;
+pick-time tennis prices came back on 17 Nov 2026). Football keeps its
+closing-odds poller unchanged.
 
 The tennis jobs are a fully separate system (tennis_main / tennis_excel_tracker /
 tennis_closing_odds / tennis_calibration): they share this process and scheduler
@@ -34,8 +34,8 @@ from closing_odds import run_closing_odds_check
 from discord_bot import send_to_discord
 from main import daily_picks_job
 from tennis_auto_results import (
-    _format_tennis_result_notification,
     run_tennis_auto_results,
+    tennis_result_message,
 )
 from tennis_main import daily_tennis_picks_job
 from tracker import init_db
@@ -124,7 +124,14 @@ async def tennis_live_results_check() -> None:
         key = (r["match"], r["bet_type"], r["pick"])
         if key in _tennis_notified:
             continue
-        msg = _format_tennis_result_notification(r)
+        # 'Tennis Opus' results only — a late settlement in the legacy history
+        # tab is Sheet-only (tennis_result_message decides, 18 Dec 2026)
+        msg = tennis_result_message(r)
+        if msg is None:
+            log.info("Tennis result settled in the '%s' history tab, Sheet only: %s | %s",
+                     r.get("tab"), r["match"], r["result"])
+            _tennis_notified.add(key)
+            continue
         log.info("Sending tennis result notification: %s | %s", r["match"], r["result"])
         # Tennis is Discord-ONLY (no Telegram, own channel — never the
         # football 'results-cards'); send_to_discord never raises

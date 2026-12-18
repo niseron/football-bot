@@ -54,14 +54,18 @@ def main(argv: list[str]) -> None:
 
     import tennis_auto_results as tar
     from tennis_excel_tracker import (
-        TENNIS_HEADERS, TENNIS_SHEET_NAME, _col_letter, _tennis_ws,
-        finalize_tennis_workbook, init_tennis_sheet, settlement_odds, settlement_pnl,
+        TENNIS_HEADERS, TENNIS_LEGACY_SHEET_NAME as TENNIS_SHEET_NAME, _col_letter,
+        _tennis_ws, finalize_tennis_workbook, init_tennis_sheet, settlement_odds,
+        settlement_pnl,
     )
 
+    # Historical one-off on the Sonnet tab ('Tennis Picks'), named explicitly
+    # since 18 Dec 2026 made 'Tennis Opus' the module's default. Stranded rows
+    # are now settled daily by tennis_auto_results' stranded pass instead.
     apply = "--apply" in argv
     if apply:
-        init_tennis_sheet()  # adds the 'Market Odds' / 'Settlement Note' headers
-    ws = _tennis_ws()
+        init_tennis_sheet(TENNIS_SHEET_NAME)  # adds the 'Market Odds' / 'Settlement Note' headers
+    ws = _tennis_ws(TENNIS_SHEET_NAME)
     rows = ws.get_all_values()
     body = rows[1:]
     H = {h: TENNIS_HEADERS.index(h) for h in TENNIS_HEADERS}
@@ -179,7 +183,7 @@ def main(argv: list[str]) -> None:
     print(f"\n{len(report)} row(s); {'APPLYING' if apply else 'DRY RUN — nothing written'}")
     if apply and updates:
         ws.batch_update(updates)
-        finalize_tennis_workbook()
+        finalize_tennis_workbook(TENNIS_SHEET_NAME)
         print(f"Written to '{TENNIS_SHEET_NAME}' and the summary rebuilt.")
 
 

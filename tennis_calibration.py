@@ -2,8 +2,8 @@
 tennis_calibration.py — probability calibration engine for the TENNIS system.
 
 Same logic as the football calibration.py, but reads EXCLUSIVELY from a
-tennis picks tab via tennis_excel_tracker — by default the ACTIVE model's tab
-(TENNIS_MODEL; 'Tennis Opus' from 17 Nov 2026). Pass --tab "Tennis Picks" for
+tennis picks tab via tennis_excel_tracker — by default 'Tennis Opus', the only tab
+new picks go to (17 Nov 2026 on). Pass --tab "Tennis Picks" for
 the Sonnet history (10 Jul - 17 Nov 2026). The two tabs are never merged. Its Brier score, edge report,
 CLV report, and 300-settled-pick meaningfulness threshold are all computed
 independently of the football system — the two datasets are never merged.
@@ -12,14 +12,14 @@ Tennis data collection start: 9 Jul 2026. Do not draw conclusions from these
 reports before ~300 settled tennis picks with probability data exist.
 
 Run manually:
-    python tennis_calibration.py                       # active model's tab
+    python tennis_calibration.py                       # 'Tennis Opus'
     python tennis_calibration.py --tab "Tennis Picks"  # Sonnet history
 """
 from __future__ import annotations
 
 import logging
 
-from tennis_excel_tracker import TENNIS_SETTLED_RESULTS, _tennis_ws, active_tennis_tab
+from tennis_excel_tracker import TENNIS_OPUS_SHEET_NAME, TENNIS_SETTLED_RESULTS, _tennis_ws
 
 log = logging.getLogger(__name__)
 
@@ -51,7 +51,7 @@ def _settled_tennis_prob_rows(sheet_name: str | None = None) -> list[dict] | Non
     outcome (1.0 WIN / 0.0 LOSS / None VOID). None on any read failure.
     """
     try:
-        rows = _tennis_ws(sheet_name or active_tennis_tab()).get_all_values()
+        rows = _tennis_ws(sheet_name or TENNIS_OPUS_SHEET_NAME).get_all_values()
     except Exception as exc:
         log.warning("tennis_calibration: Sheets read failed: %s", exc)
         return None
@@ -191,7 +191,7 @@ def tennis_clv_report(sheet_name: str | None = None) -> dict | None:
     this one, exactly as before.
     """
     try:
-        rows = _tennis_ws(sheet_name or active_tennis_tab()).get_all_values()
+        rows = _tennis_ws(sheet_name or TENNIS_OPUS_SHEET_NAME).get_all_values()
     except Exception as exc:
         log.warning("tennis_clv_report: Sheets read failed: %s", exc)
         return None
@@ -256,7 +256,7 @@ if __name__ == "__main__":
 
     import sys as _sys
     _tab = (_sys.argv[_sys.argv.index("--tab") + 1]
-            if "--tab" in _sys.argv[:-1] else active_tennis_tab())
+            if "--tab" in _sys.argv[:-1] else TENNIS_OPUS_SHEET_NAME)
     print(f"Tennis reports for the '{_tab}' tab")
     print("Tennis calibration report:")
     print(_json.dumps(tennis_calibration_report(_tab), indent=2))

@@ -864,3 +864,14 @@ there is worse than no number, because it would be trusted.
 
 - Always commit and push after completing any code change — never leave changes uncommitted at the end of a task.
 - When a shipped change affects a Roadmap area in `PROJECT_SUMMARY.md`, update that area's completion percentage in the same commit.
+
+- **Keep `tools/claude-workspace/` in step with the workspace setup.**
+  `D:\AI simpabo\` is not under git, so that folder is the only versioned copy
+  of the workspace `CLAUDE.md`, `.claude\settings.json` and `.claude\hooks\*.py`.
+  Whenever you edit anything in `D:\AI simpabo\.claude\` or the workspace
+  `CLAUDE.md`, copy the live files back into `tools/claude-workspace/` as part of
+  the same change, then commit and push them (the copy commands are under
+  "Keeping this current" in its `README.md`). A new hook script also gets a row
+  in that README's table, and a deleted one is deleted from the snapshot. Not
+  snapshotted, by design: `settings.local.json` (local permissions),
+  `__pycache__/`, and `.claude\skills\` (archived in `Claude Skills Albert Olgaard/`).

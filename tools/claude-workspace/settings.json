@@ -1,0 +1,48 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\User\\AppData\\Local\\Python\\bin\\python.exe",
+            "args": [
+              "D:\\AI simpabo\\.claude\\hooks\\strip_env_bom.py"
+            ],
+            "timeout": 15,
+            "statusMessage": "Stripping BOM from football-bot/.env if present"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\User\\AppData\\Local\\Python\\bin\\python.exe",
+            "args": [
+              "D:\\AI simpabo\\.claude\\hooks\\strip_env_bom.py"
+            ],
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\User\\AppData\\Local\\Python\\bin\\python.exe",
+            "args": [
+              "D:\\AI simpabo\\.claude\\hooks\\run_settlement_tests.py"
+            ],
+            "timeout": 120,
+            "statusMessage": "Running football-bot settlement tests"
+          }
+        ]
+      }
+    ]
+  }
+}

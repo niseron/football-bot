@@ -543,5 +543,155 @@ class ResultRouting(unittest.TestCase):
             self.assertNotIn(word, send.call_args.args[1].lower())
 
 
+class DailyOverview(unittest.TestCase):
+    """19 Dec 2026: 'tennis-picks' opens each day with ONE overview embed of
+    every pick of BOTH tiers, by start time (Brussels), in place of the PNG
+    card; the per-pick embeds follow unchanged. An empty day posts the
+    no-picks note instead."""
+
+    NOW = "2026-12-19T11:30:00+00:00"  # 12:30 Brussels (CET, UTC+1) — the job's slot
+
+    def _picks(self):
+        # Deliberately NOT in start order; two tiers, one start unknown.
+        return [
+            {"match": "Casper Ruud vs Joao Fonseca", "start_utc": "2026-12-19T17:00:00.000Z",
+             "bet_type": "Match Winner", "pick": "Casper Ruud Win", "odds": 1.9,
+             "market_odds": 1.72, "confidence": "Medium", "rank_tier": "Top 150",
+             "stake_display": "€4.10 · SIM", "kelly": {"stake": 4.1}, "reasoning": "r1"},
+            {"match": "Arthur Rinderknech vs Brandon Nakashima", "start_utc": "",
+             "bet_type": "Match Winner", "pick": "Arthur Rinderknech Win", "odds": 1.8,
+             "confidence": "Medium", "rank_tier": "Top 150", "reasoning": "r2"},
+            {"match": "Ann Li vs Elena Rybakina", "start_utc": "2026-12-19T12:00:00.000Z",
+             "bet_type": "Match Winner", "pick": "Elena Rybakina Win", "odds": 1.45,
+             "confidence": "High", "rank_tier": "Lower Ranked", "reasoning": "r3"},
+            {"match": "Bryce Nakashima vs Quinn Vandecasteele",
+             "start_utc": "2026-12-20T08:00:00.000Z", "bet_type": "Set Betting",
+             "pick": "Bryce Nakashima 2-0", "odds": 3.1, "confidence": "Low",
+             "rank_tier": "Lower Ranked", "reasoning": "r4"},
+        ]
+
+    def _embed(self, picks=None):
+        from datetime import datetime
+        import tennis_main as tm
+        return tm.build_tennis_overview_embed(
+            self._picks() if picks is None else picks, now=datetime.fromisoformat(self.NOW))
+
+    def test_several_picks_sorted_by_start_time_with_brussels_times(self):
+        lines = self._embed()["description"].split("\n")
+        self.assertEqual(len(lines), 4)
+        order = ["Ann Li vs Elena Rybakina", "Casper Ruud vs Joao Fonseca",
+                 "Bryce Nakashima vs Quinn Vandecasteele",
+                 "Arthur Rinderknech vs Brandon Nakashima"]
+        for line, match in zip(lines, order):
+            self.assertIn(f"**{match}**", line)
+        self.assertIn("`13:00`", lines[0])      # 12:00 UTC → 13:00 CET
+        self.assertIn("`18:00`", lines[1])
+        self.assertIn("`Sun 09:00`", lines[2])  # tomorrow's match names its day
+        self.assertIn("`TBC`", lines[3])        # unknown start goes last
+
+    def test_each_line_has_pick_odds_and_confidence(self):
+        lines = self._embed()["description"].split("\n")
+        self.assertTrue(lines[0].startswith("🟢"))
+        self.assertIn("Elena Rybakina Win @ 1.45 · High", lines[0])
+        # The market price, never the estimate — same single figure as the embed
+        self.assertIn("Casper Ruud Win @ 1.72 · Medium", lines[1])
+        self.assertNotIn("1.9", lines[1])
+        self.assertTrue(lines[1].startswith("🔵"))
+        self.assertTrue(lines[2].startswith("🟠"))
+        self.assertIn("Bryce Nakashima 2-0 @ 3.1 · Low", lines[2])
+
+    def test_heading_colour_and_footer(self):
+        import discord_bot
+        e = self._embed()
+        self.assertEqual(e["title"], "🎾 Tennis Picks — Sat 19 Dec 2026")
+        self.assertEqual(e["color"], discord_bot._EMBED_COLORS["high"])
+        self.assertIn("4 picks", e["footer"]["text"])
+        one = self._embed([self._picks()[1]])
+        self.assertEqual(one["color"], discord_bot._EMBED_COLORS["medium"])
+        self.assertIn("1 pick ·", one["footer"]["text"])
+
+    def test_no_stake_and_no_model_or_vendor_name(self):
+        import json
+        text = json.dumps(self._embed(), ensure_ascii=False).lower()
+        for word in ("€", "sim", "stake", "kelly", "claude", "opus", "sonnet",
+                     "anthropic", "r1", "reasoning"):
+            self.assertNotIn(word, text)
+
+    def test_summer_start_times_use_brussels_summer_time(self):
+        from datetime import date, datetime, timezone
+        import tennis_main as tm
+        start = datetime(2026, 7, 10, 10, 0, tzinfo=timezone.utc)
+        self.assertEqual(tm._overview_time(start, date(2026, 7, 10)), "12:00")  # CEST
+
+    def test_empty_day_posts_the_no_picks_note_instead(self):
+        from unittest import mock
+        import tennis_main as tm
+        self.assertIsNone(self._embed([]))
+        with mock.patch.object(tm, "send_to_discord", return_value=True) as send:
+            self.assertTrue(tm.post_tennis_overview([]))
+        send.assert_called_once_with("tennis-picks", message=tm.TENNIS_NO_PICKS_NOTE)
+        self.assertIn("No picks today", tm.TENNIS_NO_PICKS_NOTE)
+
+    def test_overview_goes_first_then_the_unchanged_embeds_and_no_card(self):
+        from unittest import mock
+        import tennis_main as tm
+        picks = self._picks()
+        with mock.patch.object(tm, "send_to_discord", return_value=True) as send:
+            sent = tm.post_tennis_picks_to_discord(picks)
+        self.assertEqual(sent, 4)  # pick embeds only; the overview is not counted
+        calls = send.call_args_list
+        self.assertEqual(calls[0].args[0], "tennis-picks")
+        self.assertTrue(calls[0].kwargs["embed"]["title"].startswith("🎾 Tennis Picks"))
+        self.assertEqual(calls[0].kwargs["embed"]["description"].count("\n"), 3)  # all 4
+        for c in calls:
+            self.assertNotIn("image_path", c.kwargs)
+        top = [c for c in calls[1:] if c.args[0] == "tennis-picks"]
+        self.assertEqual([c.kwargs["embed"] for c in top],
+                         [tm._discord_tennis_pick_embed(p) for p in picks[:2]])
+        low = [c for c in calls if c.args[0] == "tennis-picks-lower"]
+        self.assertIn("Tennis Picks —", low[0].kwargs["message"])  # its header stays
+        self.assertEqual([c.kwargs["embed"] for c in low[1:]],
+                         [tm._discord_tennis_pick_embed(p) for p in picks[2:]])
+
+    def _run_job(self, model_picks, tracked=True):
+        import asyncio
+        from unittest import mock
+        import tennis_main as tm
+        fixtures = {"ATP": [{"id": 1}]}
+        with mock.patch.object(tm, "tennis_picks_exist_for_today", return_value=False), \
+             mock.patch.object(tm, "fetch_upcoming_tennis_matches", return_value=fixtures), \
+             mock.patch.object(tm, "build_tennis_fixture_summary", return_value={}), \
+             mock.patch.object(tm, "enrich_tennis_context"), \
+             mock.patch.object(tm, "analyse_tennis_with_claude", return_value=model_picks), \
+             mock.patch.object(tm, "attach_fixture_context", return_value=True), \
+             mock.patch.object(tm, "enrich_tennis_picks_with_real_odds"), \
+             mock.patch.object(tm, "apply_tennis_pick_rules", side_effect=lambda p: (p, [])), \
+             mock.patch.object(tm, "calculate_tennis_kelly_stake", return_value={"stake": 0}), \
+             mock.patch.object(tm, "log_tennis_pick", return_value=tracked), \
+             mock.patch.object(tm, "send_to_discord", return_value=True) as send:
+            asyncio.run(tm.daily_tennis_picks_job())
+        return send.call_args_list
+
+    def test_job_empty_day_posts_only_the_note(self):
+        import tennis_main as tm
+        calls = self._run_job([])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].args, ("tennis-picks",))
+        self.assertEqual(calls[0].kwargs, {"message": tm.TENNIS_NO_PICKS_NOTE})
+
+    def test_job_all_already_tracked_says_no_new_picks(self):
+        import tennis_main as tm
+        calls = self._run_job(self._picks(), tracked=False)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0].kwargs, {"message": tm.TENNIS_NO_NEW_PICKS_NOTE})
+
+    def test_job_posts_overview_first_and_never_the_card(self):
+        calls = self._run_job(self._picks())
+        self.assertEqual(calls[0].args[0], "tennis-picks")
+        self.assertIn("embed", calls[0].kwargs)
+        self.assertTrue(calls[0].kwargs["embed"]["title"].startswith("🎾 Tennis Picks"))
+        self.assertFalse(any("image_path" in c.kwargs for c in calls))
+
+
 if __name__ == "__main__":
     unittest.main()

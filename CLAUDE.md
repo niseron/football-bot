@@ -60,7 +60,25 @@ is no longer a difference between the two pipelines — what remains specific to
 tennis is WHICH channels it uses. Tennis picks are split by rank tier: both players inside `TENNIS_RANK_THRESHOLD`
 (default 150) → `tennis-picks`; either player outside or unranked →
 `tennis-picks-lower` (the tier is also logged to the Sheet's 'Rank Tier'
-column). The picks-failed alert goes to `tennis-picks`. Settled 'Tennis Opus' results go
+column). The picks-failed alert goes to `tennis-picks`.
+
+**Daily overview in `tennis-picks` (19 Dec 2026).** Each day `tennis-picks`
+opens with ONE overview embed (`build_tennis_overview_embed`, posted by
+`post_tennis_picks_to_discord` before any pick embed) listing every published
+pick of BOTH tiers, one line each — confidence dot (same colours as the pick
+embeds), start time in Brussels (`Sun 14:00` when not today, `TBC` when
+unknown), match, pick, odds (same single figure as the embed), confidence —
+sorted by start time. It is that channel's dated heading (the text header
+stays only in `tennis-picks-lower`) and carries no stake and no model or vendor
+name. It REPLACED the PNG card there: `generate_tennis_picks_card` stays in
+`card_generator.py` but is no longer posted — do not re-add it to the job. An
+empty day posts `TENNIS_NO_PICKS_NOTE` instead (nothing from the model, or
+nothing left after the pick rules), or `TENNIS_NO_NEW_PICKS_NOTE` when every
+pick was already on the book from an earlier run. A failed analysis keeps its
+picks-failed alert and posts no note; no fixtures at all posts nothing (an
+API outage returns an empty slate too, so "nothing failed" would be a guess).
+
+Settled 'Tennis Opus' results go
 to `tennis-results` (`run_all.py` `tennis_live_results_check`) — never the
 football `results-cards` channel.
 `TELEGRAM_TENNIS_CHANNEL_ID` was removed on 10 Jul 2026 and every remaining
@@ -87,7 +105,7 @@ Settlement Note, then its own totals and 'Tennis Summary').
 - **`tennis_result_message(r)` is the ONE routing decision**: a 'Tennis Opus'
   result posts to `tennis-results`; a legacy-tab settlement is Sheet-only.
 Subscriber-facing text never names a model or vendor (embeds,
-card, results, scrubbed picks-failed alert). Opus 5.5 rejects any temperature, needs the
+overview, results, scrubbed picks-failed alert). Opus 5.5 rejects any temperature, needs the
 first TEXT block parsed, and gets `max_tokens=16000`. Tennis rows settle at the
 market price whenever one was captured ('Market Odds', else 'Market Prob %').
 Pick-time Odds API prices are ON (`TENNIS_ODDS_API_ENABLED`); closing-odds

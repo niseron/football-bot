@@ -497,6 +497,9 @@ def generate_tennis_picks_card(
     instead of a league. Up to 5 picks; the canvas height fits the content.
     Fonts come from _font(), which tries the bundled fonts/ TTFs first, so
     Railway (Linux) renders identically to local Windows.
+
+    NOT POSTED since 19 Dec 2026: tennis_main's daily overview embed replaced
+    this card in 'tennis-picks'. Kept on purpose for manual/ad-hoc use.
     """
     CARDS_DIR.mkdir(parents=True, exist_ok=True)
     today  = card_date or date.today()

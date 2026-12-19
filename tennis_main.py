@@ -11,8 +11,9 @@ or sheet columns with football.
 Delivery is Discord-ONLY. That was once the difference from football, which
 also posted to Telegram; since 18 Aug 2026 Telegram is gone repo-wide and every
 pipeline is Discord-only (user preference: Discord
-is easier to view). Each pick's text is posted to the 'tennis-picks' Discord
-channel key via discord_bot.py's send_to_discord.
+is easier to view). A daily overview of every pick goes to the 'tennis-picks'
+Discord channel key first, then each pick as an embed to its rank-tier channel,
+via discord_bot.py's send_to_discord.
 
 Data source: "Tennis API - ATP WTA ITF" (MatchStat) on RapidAPI — same
 RAPIDAPI_KEY as the football API, but the account must be subscribed to this
@@ -34,11 +35,13 @@ import unicodedata
 from datetime import datetime, timedelta, timezone
 
 import anthropic
+import pytz
 import requests
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from card_generator import generate_tennis_picks_card
-from discord_bot import build_pick_embed, send_to_discord
+# card_generator.generate_tennis_picks_card is kept but no longer posted: the
+# daily overview embed replaced it in 'tennis-picks' on 19 Dec 2026.
+from discord_bot import _EMBED_COLORS, build_pick_embed, send_to_discord
 from env_loader import load_env
 from tennis_excel_tracker import (
     TENNIS_OPUS_SHEET_NAME,
@@ -1059,12 +1062,121 @@ def _discord_tennis_pick_embed(p: dict) -> dict:
     return build_pick_embed(p, context=context)
 
 
+# ── Daily overview in 'tennis-picks' (19 Dec 2026) ────────────────────────────
+# One embed posted FIRST each day, listing every published pick of BOTH tiers,
+# one line each, by start time. It replaced the branded PNG card in that channel
+# and is that channel's dated heading. No stake, no model or vendor name.
+
+_BRUSSELS = pytz.timezone("Europe/Brussels")  # pytz ships its own tz database
+# Same three colours as the pick embeds' stripe (discord_bot._EMBED_COLORS);
+# an embed cannot colour text, so each line carries the matching dot.
+_CONFIDENCE_DOTS = {"high": "🟢", "medium": "🔵", "low": "🟠"}
+_CONFIDENCE_ORDER = ("high", "medium", "low")
+_OVERVIEW_MAX_CHARS = 4096  # Discord's embed description limit
+
+# Ported from football's main._notify_no_core_picks: tennis posted nothing at
+# all on an empty day before this, and an empty channel reads as a failed run.
+TENNIS_NO_PICKS_NOTE = (
+    "📋 **No picks today.**\n"
+    "Today's fixtures were analysed and none met the bar. Nothing failed."
+)
+# Picks were made but every one is already on the book from an earlier run
+# (the 48-hour window offers a match on two days) — "no picks" would be false.
+TENNIS_NO_NEW_PICKS_NOTE = (
+    "📋 **No new picks today.**\n"
+    "Everything today's fixtures produced is already on the book from an "
+    "earlier run."
+)
+
+
+def _pick_start(p: dict) -> datetime | None:
+    """The pick's start as an aware UTC datetime; None when absent or unparseable."""
+    raw = p.get("start_utc")
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _overview_time(start: datetime | None, today) -> str:
+    """'14:00' (Brussels) for a match today, 'Sun 14:00' for one on another
+    day — the slate covers 48 hours — and 'TBC' when the start is unknown."""
+    if start is None:
+        return "TBC"
+    local = start.astimezone(_BRUSSELS)
+    return local.strftime("%H:%M") if local.date() == today else local.strftime("%a %H:%M")
+
+
+def build_tennis_overview_embed(picks: list[dict], now: datetime | None = None) -> dict | None:
+    """
+    The daily overview as a Discord embed: title = dated heading, one line per
+    pick — confidence dot, start time (Brussels), match, pick, odds, confidence
+    — sorted by start time (unknown starts last, ties in the given order).
+    Odds are the same single figure the pick embed shows (market price when
+    matched, else the estimate). Stripe colour = the best confidence on the
+    list. None for an empty list: the caller posts the no-picks note instead.
+    """
+    if not picks:
+        return None
+    now_local = (now or datetime.now(timezone.utc)).astimezone(_BRUSSELS)
+    today = now_local.date()
+
+    dated = [(_pick_start(p), i, p) for i, p in enumerate(picks)]
+    dated.sort(key=lambda t: (t[0] is None, t[0] or now_local, t[1]))
+
+    lines: list[str] = []
+    for start, _i, p in dated:
+        confidence = str(p.get("confidence") or "N/A")
+        dot = _CONFIDENCE_DOTS.get(confidence.lower(), _CONFIDENCE_DOTS["low"])
+        market_odds = p.get("market_odds")
+        odds = market_odds if market_odds is not None else p.get("odds", "?")
+        lines.append(
+            f"{dot} `{_overview_time(start, today)}` **{p.get('match', '?')}** — "
+            f"{p.get('pick', '?')} @ {odds} · {confidence}"
+        )
+
+    # Never cut a line in half: drop whole lines and say how many.
+    description = "\n".join(lines)
+    while len(description) > _OVERVIEW_MAX_CHARS and len(lines) > 1:
+        lines.pop()
+        more = len(dated) - len(lines)
+        description = "\n".join(lines) + f"\n…and {more} more"
+
+    present = {str(p.get("confidence") or "").lower() for p in picks}
+    best = next((c for c in _CONFIDENCE_ORDER if c in present), "low")
+    n = len(picks)
+    return {
+        "title": f"🎾 Tennis Picks — {now_local:%a %d %b %Y}",
+        "color": _EMBED_COLORS[best],
+        "description": description,
+        "footer": {"text": f"{n} pick{'' if n == 1 else 's'} · start times in Brussels time"},
+    }
+
+
+def post_tennis_overview(picks: list[dict], empty_note: str = TENNIS_NO_PICKS_NOTE) -> bool:
+    """Post the day's overview to 'tennis-picks', or `empty_note` (text) when
+    there is nothing to list. True when Discord accepted it; never raises."""
+    embed = build_tennis_overview_embed(picks)
+    if embed is None:
+        ok = send_to_discord("tennis-picks", message=empty_note)
+    else:
+        ok = send_to_discord("tennis-picks", embed=embed)
+    if not ok:
+        log.error("Could not deliver the tennis daily overview to Discord ('tennis-picks')")
+    return ok
+
+
 def post_tennis_picks_to_discord(picks: list[dict]) -> int:
-    """Post each pick as an embed to its rank-tier channel: 'tennis-picks'
+    """Post the daily overview (every pick, both tiers) to 'tennis-picks'
+    FIRST, then each pick as an embed to its rank-tier channel: 'tennis-picks'
     when both players rank inside TENNIS_RANK_THRESHOLD, 'tennis-picks-lower'
-    otherwise. Every pick goes to exactly one channel. A dated header (text)
-    precedes the picks in each channel that receives any. Returns how many
-    pick embeds Discord accepted (send_to_discord never raises)."""
+    otherwise. Every pick goes to exactly one channel. In 'tennis-picks' the
+    overview is the dated heading; 'tennis-picks-lower' keeps its dated text
+    header. Returns how many pick embeds Discord accepted (the overview is not
+    counted; send_to_discord never raises)."""
     today = datetime.now(timezone.utc).strftime("%d %b %Y")
 
     by_channel: dict[str, list[dict]] = {}
@@ -1080,9 +1192,12 @@ def post_tennis_picks_to_discord(picks: list[dict]) -> int:
         ", ".join(f"{k}={len(v)}" for k, v in by_channel.items()),
     )
 
+    post_tennis_overview(picks)
+
     sent = 0
     for key, channel_picks in by_channel.items():
-        send_to_discord(key, message=f"🎾 **Tennis Picks — {today}**")
+        if key != "tennis-picks":
+            send_to_discord(key, message=f"🎾 **Tennis Picks — {today}**")
         for p in channel_picks:
             sent += send_to_discord(key, embed=_discord_tennis_pick_embed(p))
     return sent
@@ -1186,6 +1301,7 @@ async def daily_tennis_picks_job():
 
     if not picks:
         log.info("Claude returned no tennis picks today")
+        await asyncio.to_thread(post_tennis_overview, [], TENNIS_NO_PICKS_NOTE)
         return
 
     # Ranked fixture resolution — feed-order match name, ranks, tier, ids, start.
@@ -1205,7 +1321,9 @@ async def daily_tennis_picks_job():
 
     picks, _dropped = apply_tennis_pick_rules(picks)
     if not picks:
-        log.info("No tennis picks left after the pick rules — nothing logged or posted")
+        log.info("No tennis picks left after the pick rules — nothing logged; "
+                 "posting the no-picks note")
+        await asyncio.to_thread(post_tennis_overview, [], TENNIS_NO_PICKS_NOTE)
         return
 
     # SIMULATED Kelly staking — same half-Kelly/5%-cap logic as football, but
@@ -1268,7 +1386,8 @@ async def daily_tennis_picks_job():
 
     if not publishable:
         log.info("No tennis picks left to publish — every pick was already "
-                 "tracked from an earlier run; nothing sent to Discord")
+                 "tracked from an earlier run; posting the no-new-picks note")
+        await asyncio.to_thread(post_tennis_overview, [], TENNIS_NO_NEW_PICKS_NOTE)
         return
 
     sent = await asyncio.to_thread(post_tennis_picks_to_discord, publishable)
@@ -1280,15 +1399,9 @@ async def daily_tennis_picks_job():
             "No tennis picks reached Discord — check DISCORD_BOT_TOKEN / "
             "DISCORD_CHANNELS_JSON ('tennis-picks' key)"
         )
-
-    # Branded PNG card with all of today's PUBLISHED picks (both tiers) —
-    # additive to the per-pick embeds above; send_to_discord never raises
-    try:
-        card = generate_tennis_picks_card(publishable)
-        log.info("Tennis picks card saved: %s", card.name)
-        send_to_discord("tennis-picks", image_path=card)
-    except Exception as exc:
-        log.warning("Tennis picks card failed (non-fatal): %s", exc)
+    # No PNG card since 19 Dec 2026: the overview posted first by
+    # post_tennis_picks_to_discord replaced it. card_generator still has
+    # generate_tennis_picks_card for manual use.
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

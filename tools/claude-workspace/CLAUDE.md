@@ -25,6 +25,7 @@ Non-negotiables that apply from anywhere in this workspace:
 - Any change in `football-bot/` must be committed **and pushed to `main`** before ending the task — Railway auto-deploys from `main`, so an unpushed change means production is stale.
 - Production runs on Railway (Linux). Local Windows runs cannot prove what production rendered or delivered; verify delivered artifacts via Discord/the Google Sheet, not local output.
 - The local `picks.db` and `picks_tracker.xlsx` are stale local artifacts — the Google Sheet is the durable log.
+- This folder is not under git: `football-bot/tools/claude-workspace/` is the only versioned copy of this `CLAUDE.md`, `.claude/settings.json` and `.claude/hooks/*.py`. After editing any of them, copy them back there in the same change, then commit and push football-bot (full rule in `football-bot/CLAUDE.md` → Working Rules).
 
 Common commands (run from `football-bot/`; full list in `PROJECT_SUMMARY.md` §9):
 
